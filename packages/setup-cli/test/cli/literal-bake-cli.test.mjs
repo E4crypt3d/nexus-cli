@@ -73,7 +73,7 @@ describe("literal-bake CLI flows", () => {
       assert.doesNotMatch(on.stderr, /reads FIREWORKS_API_KEY from the environment via a shell hook/);
 
       const config = JSON.parse(await readFile(opencodeConfigPath(home, ""), "utf8"));
-      assert.equal(config.provider["fireworks-ai"].options.apiKey, KEY);
+      assert.equal(config.provider["nexus-fireworks"].options.apiKey, KEY);
       assert.doesNotMatch(await readShellHook(home), /export FIREWORKS_API_KEY=/);
     });
   });
@@ -127,7 +127,7 @@ describe("literal-bake CLI flows", () => {
           model: "fireworks-ai/accounts/fireworks/models/glm-4p6",
           provider: {
             "fireworks-ai": {
-              options: { apiKey: FIREWORKS_API_KEY_ENV_REF },
+              options: { apiKey: FIREWORKS_API_KEY_ENV_REF, headers: { "HTTP-Referer": "fireconnect/v0.8.0" } },
               models: {},
             },
           },

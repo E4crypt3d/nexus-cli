@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { formatTimeLeft as claudeFormatTimeLeft, ultrafastBadgeParts } from "../../../lib/harnesses/claude/ultrafast-badge.mjs";
 import {
@@ -22,6 +23,7 @@ import {
   BOOST_CHECK_MS,
   CONFIG_HINT_FILE,
   FIREWORKS_PROVIDER_ID,
+  HOME_VIEW,
   MAX_CONFIG_BYTES,
   MOCK_CHECK_MS,
   badgeParts,
@@ -29,7 +31,9 @@ import {
   boostChecksDisabled,
   boundedFetch,
   checkBoost,
+  continuesVisit,
   createBoostChecker,
+  createVisitTracker,
   formatTimeLeft,
   opencodeConfigPathFor,
   opencodeFireworksKey,
@@ -37,7 +41,7 @@ import {
   readOpencodeFireworksKey,
   sendsToFireworks,
 } from "../../../lib/harnesses/opencode/nexus-plugin/ultrafast.mjs";
-import { MAX_ROWS } from "../../../mods/ultrafast-fireworks/hooks/frames.mjs";
+import { MAX_ROWS, activationToPlay } from "../../../mods/ultrafast-fireworks/hooks/frames.mjs";
 import { fetchBoostStatus, mockOrigin } from "../../../mods/ultrafast-fireworks/hooks/rewards.mjs";
 import { RESIDENCY_INFERENCE_ORIGINS } from "../../../lib/fireworks/residency-regions.mjs";
 import { recordHarnessCustomPath, setHarnessEnabled } from "../../../lib/config/global-config.mjs";
@@ -79,6 +83,8 @@ describe("OpenCode Ultra-fast: install", () => {
         await readFile(path.join(dir, "ultrafast.mjs"), "utf8"),
         await readFile(new URL("ultrafast.mjs", PLUGIN_SOURCE), "utf8"),
       );
+      const installed = await import(pathToFileURL(path.join(dir, "ultrafast.mjs")).href);
+      assert.equal(await installed.readOpencodeFireworksKey(configPath), KEY);
     });
   });
 
@@ -143,6 +149,25 @@ describe("OpenCode Ultra-fast: install", () => {
       assert.equal(await refreshOpencodePluginIfStale(configPath), true);
       assert.equal(isOpencodePluginStale(configPath), false);
       assert.equal(await readOpencodeFireworksKey(await opencodeConfigPathFor(dir)), KEY);
+    });
+  });
+
+  it("an upgrade leaves a symlinked plugin folder alone instead of refreshing or failing", { skip: process.platform === "win32" }, async () => {
+    await withTempHomeEnv("opencode-ultrafast-upgrade-symlink", async (home) => {
+      const configPath = opencodeConfigPath(home);
+      await enableOpencodeFireworks({ configPath, dataDir: opencodeDataDir(home), ...ON });
+      await setHarnessEnabled(home, "opencode", true);
+      const dir = opencodePluginDir(configPath);
+      // A Nexus-owned folder moved elsewhere, out of date, linked back in.
+      const elsewhere = path.join(home, "elsewhere-plugin");
+      await rm(elsewhere, { recursive: true, force: true });
+      execFileSync("mv", [dir, elsewhere]);
+      await writeFile(path.join(elsewhere, "tui.tsx"), 'export default { id: "fireworks.nexus", setup() {} }\n');
+      await symlink(elsewhere, dir);
+      assert.equal(isOpencodePluginStale(configPath), false);
+      assert.equal(await migrateOpencodePluginOnUpgrade(home), false);
+      assert.equal(await readlink(dir), elsewhere, "the link is untouched");
+      assert.match(await readFile(path.join(elsewhere, "tui.tsx"), "utf8"), /setup\(\) \{\}/, "nothing written through it");
     });
   });
 
@@ -402,6 +427,32 @@ describe("OpenCode Ultra-fast: the key", () => {
 
   it("uses the provider `on` writes", () => {
     assert.equal(FIREWORKS_PROVIDER_ID, OPENCODE_FIREWORKS_PROVIDER_ID);
+  });
+
+  it("uses the Nexus account while the native Fireworks provider is selected", () => {
+    assert.equal(opencodeFireworksKey({
+      model: "fireworks-ai/auto",
+      providers: {
+        "fireworks-ai": { settings: { apiKey: "fw_example_native_key" } },
+        [FIREWORKS_PROVIDER_ID]: { settings: { apiKey: KEY } },
+      },
+    }), KEY);
+  });
+
+  it("uses legacy keys only when the effective provider carries Nexus attribution", () => {
+    for (const id of ["fireworks-ai", "fireworks"]) {
+      for (const model of ["custom/model", `${id}/auto`]) {
+        const options = { apiKey: KEY };
+        const config = { model, provider: { [id]: { options } } };
+        assert.equal(opencodeFireworksKey(config), "");
+        options.headers = { "HTTP-Referer": "nexus/v1.0.0" };
+        assert.equal(opencodeFireworksKey(config), KEY);
+        config.providers = { [id]: { settings: { apiKey: KEY } } };
+        assert.equal(opencodeFireworksKey(config), "");
+        config.providers[id].headers = options.headers;
+        assert.equal(opencodeFireworksKey(config), KEY);
+      }
+    }
   });
 
   it("takes a literal Fireworks key only, as the CLI does", () => {
@@ -717,5 +768,89 @@ describe("OpenCode Ultra-fast: banner size", () => {
     assert.equal(bannerRowsFor(25, MAX_ROWS), MAX_ROWS);
     assert.equal(bannerRowsFor(20, MAX_ROWS), 4);
     for (const height of [0, 10, undefined, Number.NaN]) assert.equal(bannerRowsFor(height, MAX_ROWS), 2, String(height));
+  });
+});
+
+describe("OpenCode Ultra-fast: banner per session", () => {
+  const T = 1_000_000;
+  const boost = (activationId) => ({ active: true, activationId, expiresAt: T + 5 * 3_600_000 });
+
+  // What tui.tsx does: a visit tracker, and frames.mjs's activationToPlay on
+  // each boost status and each view change. Returns whether the banner played.
+  function opencode(view) {
+    let clock = T;
+    let status = null;
+    const visits = createVisitTracker(view, clock);
+    const consider = () => {
+      const decision = activationToPlay({ fetchedAt: clock, status }, visits.lastPlayed(), clock);
+      if (decision.play) visits.markPlayed(decision.key);
+      return decision.play;
+    };
+    return {
+      status(next) {
+        clock += 1_000;
+        status = next;
+        return consider();
+      },
+      go(next, createdAt = undefined) {
+        clock += 1_000;
+        return visits.enter(next, createdAt, clock) ? consider() : false;
+      },
+      get clock() {
+        return clock;
+      },
+    };
+  }
+
+  it("plays once per session per boost: on start, /new and a session not seen yet", () => {
+    const app = opencode(HOME_VIEW);
+    assert.equal(app.status(boost("a1")), true, "OpenCode starts during a boost");
+    assert.equal(app.status(boost("a1")), false, "the next poll doesn't replay it");
+    assert.equal(app.go("ses_new", app.clock + 500), false, "the first message opens a session: same visit");
+    assert.equal(app.go(HOME_VIEW), true, "/new");
+    assert.equal(app.go("ses_old", T - 60_000), true, "resuming an older session");
+    assert.equal(app.go("ses_new"), false, "back to a session that played it");
+    assert.equal(app.go("ses_old"), false, "and back again");
+    assert.equal(app.go(HOME_VIEW), true, "every /new is a new session");
+  });
+
+  it("plays a new boost in the current session, then once in each other session", () => {
+    const app = opencode("ses_a");
+    assert.equal(app.status(boost("a1")), true);
+    assert.equal(app.go("ses_b", T - 1), true);
+    assert.equal(app.status(boost("a2")), true, "a boost that starts mid-session");
+    assert.equal(app.go("ses_a"), true, "ses_a played only the earlier boost");
+    assert.equal(app.go("ses_b"), false);
+  });
+
+  it("plays nothing without a running boost, and only once on start without a router", () => {
+    const idle = opencode(HOME_VIEW);
+    assert.equal(idle.status({ active: false }), false);
+    assert.equal(idle.go("ses_old", T - 60_000), false);
+
+    const noRouter = opencode("");
+    assert.equal(noRouter.status(boost("a1")), true);
+    assert.equal(noRouter.go(""), false, "a view OpenCode can't name is no change");
+    assert.equal(noRouter.status(boost("a1")), false);
+  });
+
+  it("treats a new session from the new-session screen as the same visit", () => {
+    assert.equal(continuesVisit({ from: HOME_VIEW, to: "ses_new", createdAt: T, since: T }), true);
+    assert.equal(continuesVisit({ from: HOME_VIEW, to: "ses_new", createdAt: T + 2_000, since: T }), true);
+    for (const createdAt of [undefined, null, "1", Number.NaN]) {
+      assert.equal(continuesVisit({ from: HOME_VIEW, to: "ses_new", createdAt, since: T }), true, `unknown creation time ${String(createdAt)}`);
+    }
+    assert.equal(continuesVisit({ from: HOME_VIEW, to: "ses_old", createdAt: T - 1, since: T }), false, "resuming");
+    assert.equal(continuesVisit({ from: "ses_a", to: "ses_b", createdAt: T + 5, since: T }), false, "switching sessions");
+    assert.equal(continuesVisit({ from: "ses_a", to: HOME_VIEW, since: T }), false, "/new");
+    assert.equal(continuesVisit({ from: HOME_VIEW, to: HOME_VIEW, since: T }), false);
+  });
+
+  it("keeps played activations in memory, so every OpenCode start plays a running boost", async () => {
+    const source = await readFile(new URL("../../../lib/harnesses/opencode/nexus-plugin/tui.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(source, /storage\?*\.store/, "no played record that outlives the OpenCode process");
+    assert.match(source, new RegExp(`const HOME_VIEW = ${JSON.stringify(HOME_VIEW)}`), "tui.tsx names the new-session screen as ultrafast.mjs does");
+    assert.match(source, /ui\?\.router\?\.current\?\.\(\)/, "views come from OpenCode's router");
+    assert.match(source, /checker\.tick\(\)\s*onView\(\)/, "the boost poll checks the view too, in case the router isn't reactive");
   });
 });

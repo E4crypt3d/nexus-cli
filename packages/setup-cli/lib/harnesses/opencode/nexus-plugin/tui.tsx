@@ -3,10 +3,11 @@
  * Fireworks Nexus for OpenCode: a card in the session sidebar (the Fireworks
  * symbol and one line on what Nexus is), and the Ultra-fast celebration.
  *
- * Ultra-fast: when the account's Ultra-fast boost starts, a 5-second fireworks
- * banner plays once along the bottom of the screen (the `app` slot), and
- * while the boost runs, the prompt footer shows "ϟ Ultra-fast 100%, 5h 00m
- * left". The banner's frames are the Claude Code mod's (frames.mjs), and the
+ * Ultra-fast: while the account's Ultra-fast boost runs, a 5-second fireworks
+ * banner plays along the bottom of the screen (the `app` slot) once per
+ * session, as the Claude Code mod plays it: when OpenCode starts, on `/new`,
+ * and on opening a session that hasn't played it yet (switching back to one
+ * that has doesn't replay it); a boost that starts mid-session plays it then. The prompt footer shows "ϟ Ultra-fast 100%, 5h 00m left". The banner's frames are the Claude Code mod's (frames.mjs), and the
  * boost check is its rewards.mjs; `nexus opencode on` copies both here.
  *
  * The logo is the same mark the Nexus CLI prints (lib/ui/brand-logo.mjs): the
@@ -26,7 +27,7 @@
  * - the card renders inside an ErrorBoundary, and theme colors are read with
  *   fallbacks, so a render error shows nothing instead of crashing the TUI.
  */
-import { ErrorBoundary, Show, createSignal } from "solid-js"
+import { ErrorBoundary, Show, createEffect, createRoot, createSignal } from "solid-js"
 import { fileURLToPath } from "node:url"
 
 // Same art as lib/ui/brand-logo.mjs LOGO_CELLS_SMALL.
@@ -93,7 +94,7 @@ const BADGE_REFRESH_MS = 15_000
 const BADGE_COLOR = "#F2A866" // the Claude Code status line badge's orange
 const DEMO_REASON = "You sent 5M tokens!"
 const DEMO_HOURS = 5
-const STORAGE_KEY = "ultrafast"
+const HOME_VIEW = "home" // ultrafast.mjs's HOME_VIEW; that module loads later
 
 type Status = { reason?: string; expiresAt?: number | null }
 type Modules = { frames: any; rewards: any; ultrafast: any }
@@ -175,29 +176,29 @@ function setupUltrafast(context: any): () => void {
   let poll: ReturnType<typeof setInterval> | null = null
   let disposed = false
 
-  // The activation played last, kept across restarts in OpenCode's plugin
-  // storage so a boost plays its banner once; in memory if that's missing.
-  let lastPlayed = ""
-  let stored: any = null
-  let mutate: any = null
-  try {
-    ;[stored, mutate] = context?.storage?.store?.(STORAGE_KEY, { initial: { played: "" } }) ?? []
-  } catch {}
-  const playedKey = () => {
+  // ultrafast.mjs's createVisitTracker, once the modules load: which
+  // activation each session played, in memory only.
+  let visits: any = null
+  let latest: { status: any; arrived: number } | null = null
+
+  // The screen OpenCode shows: a session's ID, or HOME_VIEW for the new-session
+  // screen. "" when this OpenCode has no router, so views never change.
+  const currentView = () => {
     try {
-      // Memory first: a storage write that failed must not replay a banner.
-      return String(lastPlayed || stored?.played || "")
+      const route = context?.ui?.router?.current?.()
+      if (route?.type === "session" && route.sessionID) return String(route.sessionID)
+      return route?.type === "home" ? HOME_VIEW : ""
     } catch {
-      return lastPlayed
+      return ""
     }
   }
-  const markPlayed = (key: string) => {
-    lastPlayed = key
+  // When a session was created, or undefined if OpenCode hasn't loaded it.
+  const sessionCreatedAt = (sessionID: string) => {
     try {
-      mutate?.((draft: any) => {
-        draft.played = key
-      })?.catch?.(() => {})
-    } catch {}
+      return context?.data?.session?.get?.(sessionID)?.time?.created
+    } catch {
+      return undefined
+    }
   }
 
   const stop = () => {
@@ -223,6 +224,35 @@ function setupUltrafast(context: any): () => void {
     stopTimer = setTimeout(stop, loaded.frames.BANNER_MS + 250)
   }
 
+  // Plays the latest status's banner unless this session already played that
+  // activation. Uses the time the answer arrived, not when the check started:
+  // a boost that ended while the check waited must not play its banner.
+  const consider = () => {
+    const loaded = modules()
+    if (!loaded || !visits || !latest || disposed) return
+    const decision = loaded.frames.activationToPlay({ fetchedAt: latest.arrived, status: latest.status }, visits.lastPlayed(), Date.now())
+    if (!decision.play || !decision.status) return
+    visits.markPlayed(decision.key)
+    play({ reason: String(decision.status.reason ?? ""), expiresAt: decision.status.expiresAt ?? null })
+  }
+
+  // `/new` and a session not seen yet play a running boost. The effect reacts
+  // as OpenCode's router changes; the boost poll below checks the view too,
+  // in case a later OpenCode's router isn't reactive.
+  const onView = () => {
+    try {
+      const next = currentView()
+      if (visits?.enter(next, sessionCreatedAt(next), Date.now())) consider()
+    } catch {}
+  }
+  let disposeView: (() => void) | null = null
+  try {
+    createRoot((dispose) => {
+      disposeView = dispose
+      createEffect(onView)
+    })
+  } catch {}
+
   const clock = setInterval(() => {
     if (!frameTimer) setNow(Date.now())
   }, BADGE_REFRESH_MS)
@@ -230,6 +260,7 @@ function setupUltrafast(context: any): () => void {
   Promise.all([import("./frames.mjs"), import("./rewards.mjs"), import("./ultrafast.mjs")])
     .then(([frames, rewards, ultrafast]) => {
       if (disposed) return
+      visits = ultrafast.createVisitTracker(currentView(), Date.now())
       setModules({ frames, rewards, ultrafast })
       const pluginDir = fileURLToPath(new URL(".", import.meta.url))
       const fetchStatus = ultrafast.boundedFetch(globalThis.fetch)
@@ -250,18 +281,16 @@ function setupUltrafast(context: any): () => void {
         onStatus: (status: any) => {
           if (disposed) return
           setBoost(status.active ? status : null)
-          // The time the answer arrived, not when the check started: a boost
-          // that ended while the check waited must not play its banner.
-          const arrived = Date.now()
-          const decision = frames.activationToPlay({ fetchedAt: arrived, status }, playedKey(), arrived)
-          if (!decision.play || !decision.status) return
-          markPlayed(decision.key)
-          play({ reason: String(decision.status.reason ?? ""), expiresAt: decision.status.expiresAt ?? null })
+          latest = { status, arrived: Date.now() }
+          consider()
         },
       })
       checker.tick()
       // The checker keeps its own pace (minutes, or seconds against a mock).
-      poll = setInterval(() => checker.tick(), ultrafast.MOCK_CHECK_MS)
+      poll = setInterval(() => {
+        checker.tick()
+        onView()
+      }, ultrafast.MOCK_CHECK_MS)
     })
     .catch(() => {})
 
@@ -319,6 +348,9 @@ function setupUltrafast(context: any): () => void {
   return () => {
     disposed = true
     stop()
+    try {
+      disposeView?.()
+    } catch {}
     clearInterval(clock)
     if (poll) clearInterval(poll)
   }

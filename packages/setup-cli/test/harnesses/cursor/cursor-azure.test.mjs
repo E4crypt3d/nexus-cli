@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -95,6 +96,26 @@ describe("cursor azure harness", () => {
       assert.notEqual(result.code, 0);
       assert.match(result.stderr, /--model firerouter is no longer supported\. Use --model auto instead/);
       assert.doesNotMatch(result.stderr, /needs workspace BYOK/);
+    });
+  });
+
+  // The app label only reads macOS bundles; elsewhere it's always "Cursor".
+  (HAS_SQLITE && process.platform === "darwin" ? it : it.skip)("grok on --azure names Grok Build in the confirmation and restart hint", async () => {
+    await withTempHome("cursor-azure-grok-label-", async (home) => {
+      const dbPath = path.join(home, "state.vscdb");
+      writeCursorDb(dbPath, baseBlob());
+      // A Grok Build-only install in this temp home (non-empty bundle).
+      await mkdir(path.join(home, "Applications", "Grok Build.app"), { recursive: true });
+      await writeFile(path.join(home, "Applications", "Grok Build.app", ".keep"), "");
+
+      const r = await runCli(
+        ["grok", "on", "--azure", "--base-url", AZURE_ENDPOINT, "--api-key", AZURE_KEY, "--model", "FW-MiniMax-M2.5", "--db-path", dbPath, "--force"],
+        { home, env: AZURE_ENV },
+      );
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /Grok Build → /);
+      assert.doesNotMatch(r.stdout, /Cursor → /);
+      assert.match(r.stdout, /Quit & reopen Grok Build/);
     });
   });
 

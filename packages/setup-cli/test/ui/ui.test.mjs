@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 
-import { isColorEnabled, loadBannerArt, printBanner } from "../../lib/ui/index.mjs";
+import { loadBannerArt, printBanner } from "../../lib/ui/index.mjs";
 import { stripBannerMarkup } from "../../lib/ui/banner-render.mjs";
 import { callbackPage, signInPage } from "../../lib/auth/sign-in-page.mjs";
 import { terminalTheme, truecolorSupported } from "../../lib/ui/color.mjs";
@@ -96,7 +96,7 @@ describe("ui color", () => {
     const prev = process.env.NO_COLOR;
     process.env.NO_COLOR = "1";
     try {
-      assert.equal(isColorEnabled({ isTTY: true }), false);
+      assert.equal(colorsEnabled({ isTTY: true }), false);
     } finally {
       if (prev === undefined) {
         delete process.env.NO_COLOR;
@@ -112,7 +112,7 @@ describe("ui color", () => {
     delete process.env.NO_COLOR;
     process.env.FORCE_COLOR = "1";
     try {
-      assert.equal(isColorEnabled({ isTTY: false }), true);
+      assert.equal(colorsEnabled({ isTTY: false }), true);
     } finally {
       if (prevNo === undefined) {
         delete process.env.NO_COLOR;
@@ -133,7 +133,7 @@ describe("ui color", () => {
     delete process.env.NO_COLOR;
     delete process.env.FORCE_COLOR;
     try {
-      assert.equal(isColorEnabled({ isTTY: false }), false);
+      assert.equal(colorsEnabled({ isTTY: false }), false);
     } finally {
       if (prevNo === undefined) {
         delete process.env.NO_COLOR;

@@ -233,7 +233,7 @@ describe("harness help matches supported command features", () => {
 
     const cursor = await runCli(["cursor", "help"]);
     assert.equal(cursor.code, 0, cursor.stderr);
-    assert.match(cursor.stdout, /Quit Cursor before on\/off/);
+    assert.match(cursor.stdout, /Quit Cursor or Grok Build before on\/off/);
     assert.match(cursor.stdout, /Only Fireworks models work while Nexus CLI is on/);
     assert.match(cursor.stdout, /built-ins are hidden/);
 
@@ -427,10 +427,10 @@ describe("fireconnect opencode on", () => {
       assert.equal(result.code, 0, result.stderr);
 
       const config = await readOpencodeConfig(home);
-      assert.equal(config.model, `fireworks-ai/auto`);
+      assert.equal(config.model, `nexus-fireworks/auto`);
       // Auto is a reasoning model, so OpenCode offers its effort levels; no default effort.
       assert.deepEqual(
-        config.provider["fireworks-ai"].models["auto"],
+        config.provider["nexus-fireworks"].models["auto"],
         {
           name: "Nexus Auto",
           limit: { context: 1_048_575, output: 131_072 },

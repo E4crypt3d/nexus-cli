@@ -10,6 +10,7 @@ import { readClaudeSettings, readOpencodeConfig, runCli, runCliJson } from "../h
 
 const KEY = "fw_test_key_12345";
 const US_V1 = "https://us.api.fireworks.ai/inference/v1";
+const GLOBAL_V1 = "https://api.fireworks.ai/inference/v1";
 
 async function withHome(prefix, fn) {
   const home = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -39,7 +40,7 @@ describe("harness endpoints follow the account's data residency", () => {
       await loginAndOn(home, "opencode", "US");
 
       const config = await readOpencodeConfig(home);
-      assert.equal(config.provider["fireworks-ai"].options.baseURL, US_V1);
+      assert.equal(config.provider["nexus-fireworks"].options.baseURL, US_V1);
       assert.equal((await readGlobalConfig(home)).harnesses.opencode.residency, "US");
     });
   });
@@ -51,17 +52,17 @@ describe("harness endpoints follow the account's data residency", () => {
       assert.equal(on.code, 0, on.stderr);
 
       const config = await readOpencodeConfig(home);
-      assert.equal(config.provider["fireworks-ai"].options.baseURL, undefined);
+      assert.equal(config.provider["nexus-fireworks"].options.baseURL, GLOBAL_V1);
       assert.equal((await readGlobalConfig(home)).harnesses.opencode.residency, undefined);
     });
   });
 
-  it("opencode on writes no base URL without residency", async () => {
+  it("opencode on writes the global base URL without residency", async () => {
     await withHome("nexus-residency-opencode-global-", async (home) => {
       await loginAndOn(home, "opencode", "");
 
       const config = await readOpencodeConfig(home);
-      assert.equal(config.provider["fireworks-ai"].options.baseURL, undefined);
+      assert.equal(config.provider["nexus-fireworks"].options.baseURL, GLOBAL_V1);
     });
   });
 
@@ -115,7 +116,7 @@ describe("harness endpoints follow the account's data residency", () => {
       const on = await runCli(["opencode", "on"], { home, env: { NEXUS_TEST_RESIDENCY: "UNAVAILABLE" } });
       assert.equal(on.code, 0, on.stderr);
 
-      assert.equal((await readOpencodeConfig(home)).provider["fireworks-ai"].options.baseURL, US_V1);
+      assert.equal((await readOpencodeConfig(home)).provider["nexus-fireworks"].options.baseURL, US_V1);
       assert.equal((await readGlobalConfig(home)).harnesses.opencode.residency, "US");
     });
   });
@@ -149,7 +150,7 @@ describe("harness endpoints follow the account's data residency", () => {
     await withHome("nexus-residency-europe-", async (home) => {
       const on = await loginAndOn(home, "opencode", "EUROPE");
       assert.match(on.stdout + on.stderr, /Your account has EUROPE data residency, which Nexus can't set up yet\./);
-      assert.equal((await readOpencodeConfig(home)).provider["fireworks-ai"].options.baseURL, undefined);
+      assert.equal((await readOpencodeConfig(home)).provider["nexus-fireworks"].options.baseURL, GLOBAL_V1);
 
       const json = await runCliJson(["status", "--json"], { home, env: { NEXUS_TEST_RESIDENCY: "EUROPE" } });
       assert.equal(json.json.residency, null);

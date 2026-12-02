@@ -4,8 +4,8 @@
  *
  * At install, `nexus opencode on` copies this file into the plugin folder next
  * to the Claude Code mod's frames.mjs and rewards.mjs (the banner layout and
- * the boost check). tui.tsx hands those in, so this file imports nothing from
- * the folder and runs the same from lib/ and from the installed copy.
+ * the boost check). tui.tsx hands those in; this module and its attribution
+ * helper run the same from lib/ and from the installed copy.
  *
  * The key is the one `nexus opencode on` wrote into opencode.json, the file
  * two folders up from the plugin, and requests go only to the Fireworks
@@ -15,11 +15,15 @@
 import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { hasFireconnectAttributionHeader } from "./attribution.mjs";
 
 /** The host rewards.mjs sends the key to; regional hosts are its subdomains. */
 const FIREWORKS_GATEWAY_HOST = "api.fireworks.ai";
 /** The provider `nexus opencode on` writes into opencode.json. */
-export const FIREWORKS_PROVIDER_ID = "fireworks-ai";
+export const FIREWORKS_PROVIDER_ID = "nexus-fireworks";
+export const NATIVE_FIREWORKS_PROVIDER_ID = "fireworks-ai";
+export const LEGACY_FIREWORKS_PROVIDER_IDS = [NATIVE_FIREWORKS_PROVIDER_ID, "fireworks"];
+export const FIREWORKS_PROVIDER_IDS = [FIREWORKS_PROVIDER_ID, ...LEGACY_FIREWORKS_PROVIDER_IDS];
 /** Ask the account's Ultra-fast status at most this often; a window lasts hours. */
 export const BOOST_CHECK_MS = 2 * 60_000;
 /** Against a local mock, every few seconds, so trying the banner doesn't wait. */
@@ -65,7 +69,7 @@ export async function readConfigFile(file) {
 }
 
 /**
- * The Fireworks key OpenCode uses from a parsed opencode.json: the native v2
+ * The Nexus Fireworks key from a parsed opencode.json: the native v2
  * `providers` entry when there is one (OpenCode prefers it over the v1
  * `provider` entry, wholly), else the v1 entry `nexus opencode on` writes.
  * Only a literal key counts; an `{env:…}` reference is not a key here, as it
@@ -73,10 +77,22 @@ export async function readConfigFile(file) {
  * @param {unknown} config
  */
 export function opencodeFireworksKey(config) {
-  const native = /** @type {any} */ (config)?.providers?.[FIREWORKS_PROVIDER_ID];
+  const parsed = /** @type {any} */ (config);
+  const ownsProvider = (id) => {
+    const native = parsed?.providers?.[id];
+    const legacy = parsed?.provider?.[id];
+    return id === FIREWORKS_PROVIDER_ID ? Boolean(native || legacy)
+      : hasFireconnectAttributionHeader(native ? native.headers : legacy?.options?.headers);
+  };
+  const selected = FIREWORKS_PROVIDER_IDS.find((id) => parsed?.model?.startsWith?.(`${id}/`));
+  const id = ownsProvider(FIREWORKS_PROVIDER_ID) ? FIREWORKS_PROVIDER_ID
+    : selected && ownsProvider(selected) ? selected
+    : FIREWORKS_PROVIDER_IDS.find(ownsProvider);
+  if (!id) return "";
+  const native = parsed?.providers?.[id];
   const settings = native && typeof native === "object"
     ? native.settings
-    : /** @type {any} */ (config)?.provider?.[FIREWORKS_PROVIDER_ID]?.options;
+    : parsed?.provider?.[id]?.options;
   // The key is sent to the Fireworks gateway, so only a key the provider
   // itself sends there: none from a provider pointed at another endpoint.
   if (!sendsToFireworks(settings?.baseURL)) return "";
@@ -255,6 +271,64 @@ const OPENCODE_CHROME_ROWS = 16;
 export function bannerRowsFor(height, maxRows = 9) {
   const room = Math.floor(Number(height) || 0) - OPENCODE_CHROME_ROWS;
   return Math.max(2, Math.min(maxRows, room));
+}
+
+/** The view for OpenCode's new-session screen; any other view is a session ID. */
+export const HOME_VIEW = "home";
+
+/**
+ * Whether moving from the new-session screen to session `to` continues the
+ * same visit: sending the first message there opens a session, and that
+ * session shouldn't play the banner the screen just played. A session created
+ * at or after `since` (when the screen opened) continues it, and so does one
+ * whose creation time is unknown; an older session is being resumed.
+ * @param {{ from: string, to: string, createdAt?: unknown, since: number }} change
+ */
+export function continuesVisit({ from, to, createdAt, since }) {
+  if (from !== HOME_VIEW || !to || to === HOME_VIEW) return false;
+  const created = typeof createdAt === "number" ? createdAt : Number.NaN;
+  return !Number.isFinite(created) || created >= since;
+}
+
+/**
+ * Tracks which boost activation each session has played, so the banner
+ * plays once per session per activation: on OpenCode's start, on each `/new`
+ * (every visit to the new-session screen is a new session), and on the first
+ * visit to another session, but not again when switching back to a session
+ * that already played it. In memory only, so every OpenCode start plays a
+ * running boost again.
+ * @param {string} view the view OpenCode shows now: a session ID, HOME_VIEW, or "" when unknown
+ * @param {number} now
+ */
+export function createVisitTracker(view, now) {
+  let homeVisits = 0;
+  const visitFor = (v) => (v === HOME_VIEW ? `${HOME_VIEW}#${++homeVisits}` : v);
+  const played = new Map();
+  let current = view;
+  let visit = visitFor(view);
+  let since = now;
+  return {
+    /**
+     * Moves to view `next` (createdAt: that session's creation time, if known).
+     * Returns whether the view changed.
+     */
+    enter(next, createdAt, at) {
+      if (!next || next === current) return false;
+      const nextVisit = visitFor(next);
+      if (continuesVisit({ from: current, to: next, createdAt, since }) && played.has(visit)) {
+        played.set(nextVisit, played.get(visit));
+      }
+      current = next;
+      visit = nextVisit;
+      since = at;
+      return true;
+    },
+    /** The activation key this visit last played, or "". */
+    lastPlayed: () => played.get(visit) ?? "",
+    markPlayed(key) {
+      played.set(visit, key);
+    },
+  };
 }
 
 /**

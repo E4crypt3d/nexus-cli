@@ -36,7 +36,7 @@ describe("reconcileHarnessConfigOnUpgrade", () => {
           model: "fireworks-ai/accounts/fireworks/models/glm-4p6",
           provider: {
             "fireworks-ai": {
-              options: { apiKey: FIREWORKS_API_KEY_ENV_REF },
+              options: { apiKey: FIREWORKS_API_KEY_ENV_REF, headers: { "HTTP-Referer": "fireconnect/v0.8.0" } },
               models: {},
             },
           },

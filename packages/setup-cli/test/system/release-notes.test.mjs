@@ -114,11 +114,51 @@ describe("release notes", () => {
     assert.doesNotMatch(formatted, /\u2014/);
   });
 
+  it("formats the v0.12.4 user-facing summary", async () => {
+    const releases = await readReleaseNotes();
+    const release = releases.find((candidate) => candidate.version === "0.12.4");
+    assert.ok(release);
+    assert.equal(releases[0].version, "0.12.4");
+
+    const formatted = formatReleaseNotes(release);
+    assert.match(formatted, /What's new in Nexus CLI v0\.12\.4/);
+    assert.match(formatted, /Also improved:/);
+    // Keep the entry limited to the approved public summary.
+    assert.deepEqual(release, {
+      version: "0.12.4",
+      highlights: [
+        "The Grok Build app, Cursor's new name: connect it with `nexus cursor` or `nexus grok`. On macOS, Nexus asks you to quit Grok Build before changing its settings, as it does for Cursor.",
+        "Pi: the footer shows which model Nexus Auto picked. Restart Pi after updating.",
+      ],
+      improvements: [
+        "OpenCode: Nexus uses its own `nexus-fireworks` provider, so a Fireworks login you saved in OpenCode can't replace your Nexus key. Restart OpenCode. If OpenCode still uses the old provider or is missing models, re-run `nexus opencode on` (with `--config-path` for a config elsewhere).",
+        "Pricing: usage covers Kimi K3.1 Pro and its Ultra-fast router, and published serverless models you run directly that aren't in the coding model list. Past sessions can still show the last known rate for models that leave serverless.",
+      ],
+    });
+    // Every bullet must render, highlights above "Also improved:" and
+    // improvements below it.
+    const heading = formatted.indexOf("\nAlso improved:\n");
+    assert.ok(heading > 0, "rendered notes have an Also improved heading");
+    for (const item of release.highlights) {
+      const at = formatted.indexOf(`\u2022 ${item}`);
+      assert.ok(at > 0 && at < heading, `highlight renders above Also improved: ${item}`);
+    }
+    for (const item of release.improvements) {
+      assert.ok(formatted.indexOf(`\u2022 ${item}`) > heading, `improvement renders below Also improved: ${item}`);
+    }
+    assert.deepEqual(releaseNotesForRange(releases, "0.12.3", "0.12.4").map((entry) => entry.version), ["0.12.4"]);
+    // Only what public docs cover.
+    assert.doesNotMatch(formatted, /boost/i);
+    // Keep the notes simple: no placeholder harness commands or internals.
+    assert.doesNotMatch(formatted, /<harness>/);
+    assert.doesNotMatch(formatted, /\u2014/);
+    assert.doesNotMatch(formatted, /shim|https?:\/\/|\$\.http/i);
+  });
+
   it("formats the v0.12.3 user-facing summary", async () => {
     const releases = await readReleaseNotes();
     const release = releases.find((candidate) => candidate.version === "0.12.3");
     assert.ok(release);
-    assert.equal(releases[0].version, "0.12.3");
 
     const formatted = formatReleaseNotes(release);
     assert.match(formatted, /What's new in Nexus CLI v0\.12\.3/);

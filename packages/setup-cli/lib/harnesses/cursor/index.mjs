@@ -25,6 +25,7 @@ import {
   relocateLegacyCursorBackups,
 } from "./core.mjs";
 import { DEFAULT_AZURE_MODEL } from "../../fireworks/azure-core.mjs";
+import { cursorAppLabel } from "./app-label.mjs";
 import { defineHarnessProfile, harnessModelAccess } from "../../harness/engine.mjs";
 import {
   cursorPathsFor,
@@ -92,16 +93,18 @@ export default defineHarnessProfile({
     },
     enable: async ({ ctx, paths, apiKey, baseUrl }) => {
       await relocateLegacyCursorBackups({ home: ctx.home, dataDir: paths.dataDir });
-      await ensureCursorStopped({ force: ctx.force });
-      return enableCursorAzure({
+      await ensureCursorStopped({ force: ctx.force, home: ctx.home });
+      const result = await enableCursorAzure({
         dbPath: paths.dbPath,
         dataDir: paths.dataDir,
         apiKey,
         baseUrl,
         modelId: ctx.main,
       });
+      // `restart` gets only the result, so carry the app name for its hint.
+      return { ...result, appLabel: cursorAppLabel({ home: ctx.home }) };
     },
-    restart: () => printRestartHint("Quit & reopen Cursor IDE for the change to take effect."),
+    restart: (result) => printRestartHint(`Quit & reopen ${result?.appLabel || "Cursor"} for the change to take effect.`),
   },
   enable: async ({ ctx, paths, effectiveKey, modelId }) => {
     // Register the preferred catalog. A
@@ -113,7 +116,7 @@ export default defineHarnessProfile({
       apiKey: effectiveKey,
     });
     await relocateLegacyCursorBackups({ home: ctx.home, dataDir: paths.dataDir });
-    await ensureCursorStopped({ force: ctx.force });
+    await ensureCursorStopped({ force: ctx.force, home: ctx.home });
     return enableCursorFireworks({
       dbPath: paths.dbPath,
       dataDir: paths.dataDir,
@@ -123,8 +126,8 @@ export default defineHarnessProfile({
       catalogUnavailable: !catalogAvailable,
     });
   },
-  printConnected: ({ result }) => {
-    printHarnessConnected("Cursor", { model: result.model });
+  printConnected: ({ ctx, result }) => {
+    printHarnessConnected(cursorAppLabel({ home: ctx.home }), { model: result.model });
     if (result.replacedModel) {
       printNote(`Built-in "${result.replacedModel}" isn't on Fireworks — switched to ${result.model}.`);
     }
@@ -147,12 +150,12 @@ export default defineHarnessProfile({
       printNote(`Warning: ${secretEncryptionUnavailableMessage("cursor")}`);
     }
   },
-  restartHint: () => printRestartHint("Quit & reopen Cursor IDE for the change to take effect."),
+  restartHint: ({ ctx }) => printRestartHint(`Quit & reopen ${cursorAppLabel({ home: ctx.home })} for the change to take effect.`),
 
   // Cursor stores its key in a SQLite secret (no shell env hook), and must be
   // stopped before writing.
   envHookOff: false,
-  prepareOff: (ctx) => ensureCursorStopped({ force: ctx.force }),
+  prepareOff: (ctx) => ensureCursorStopped({ force: ctx.force, home: ctx.home }),
   disable: async ({ ctx, paths, wasEnabled }) => {
     await relocateLegacyCursorBackups({ home: ctx.home, dataDir: paths.dataDir });
     return disableCursorFireworks({
@@ -161,7 +164,7 @@ export default defineHarnessProfile({
       wasEnabled,
     });
   },
-  restartHintOff: () => printRestartHint("Quit & reopen Cursor IDE for full effect."),
+  restartHintOff: (_outcome, { ctx }) => printRestartHint(`Quit & reopen ${cursorAppLabel({ home: ctx.home })} for full effect.`),
   async providerStatus(ctx) {
     ensureHomeForHarness(ctx, HARNESS.CURSOR);
     const paths = cursorPathsFor(ctx);

@@ -104,10 +104,18 @@ function cursorModelRef(model) {
   return short === AUTO_MODEL_ID ? CURSOR_AUTO_MODEL_ID : short;
 }
 
-/** User-facing note: only Fireworks picker models work while Nexus routes Cursor. */
-export const CURSOR_FIREWORKS_ONLY_NOTE =
-  "Only Fireworks models work while Nexus CLI is on; Cursor's built-ins are hidden. "
-  + "Run `nexus cursor off` to restore them.";
+/**
+ * User-facing note: only Fireworks picker models work while Nexus routes
+ * Cursor. `command` and `label` let the `grok` alias name itself.
+ * @param {{ command?: string, label?: string }} [opts]
+ * @returns {string}
+ */
+export function cursorFireworksOnlyNote({ command = "cursor", label = "Cursor" } = {}) {
+  return `Only Fireworks models work while Nexus CLI is on; ${label}'s built-ins are hidden. `
+    + `Run \`nexus ${command} off\` to restore them.`;
+}
+
+export const CURSOR_FIREWORKS_ONLY_NOTE = cursorFireworksOnlyNote();
 
 /** Field we own on the blob to track which models nexus registered. */
 const FIRECONNECT_ADDED_FIELD = "fireconnectAddedModels";

@@ -1890,7 +1890,7 @@ describe("login --force on a Platform or SSO sign-in", () => {
     });
     assert.equal(result.storedKey, ROTATION_NEW_KEY);
     assert.deepEqual(result.deletes, []);
-    assert.ok(result.lines.some((line) => line.includes("because Cursor IDE may still use it") && line.includes("nexus cursor on")));
+    assert.ok(result.lines.some((line) => line.includes("because Cursor IDE / Grok Build may still use it") && line.includes("nexus cursor on")));
   });
 
   it("keeps the previous key for a harness set up outside its default config (a custom --config-path)", async (t) => {

@@ -22,6 +22,7 @@ import {
   isAutoModelId,
   isAutoInstantModelId,
   isFirerouterModelPattern,
+  isRetiredModelId,
   normalizeModelId,
   shortFireworksModelRef,
   FIREWORKS_OPENAI_BASE_URL,
@@ -52,6 +53,7 @@ import { HARNESS } from "../../harness/id.mjs";
 import { hasFireconnectAttributionHeader, mergeFireconnectTelemetryHeaders } from "../../telemetry/request-headers.mjs";
 import { dropOpencodeProvider, isMirroredOpencodeV2Provider, mirrorOpencodeV2Providers } from "./providers-v2.mjs";
 import { installOpencodePlugin, removeOpencodePlugin } from "./nexus-plugin.mjs";
+import { FIREWORKS_PROVIDER_ID, FIREWORKS_PROVIDER_IDS, LEGACY_FIREWORKS_PROVIDER_IDS, NATIVE_FIREWORKS_PROVIDER_ID } from "./nexus-plugin/ultrafast.mjs";
 import { DATA_DIRNAME, LEGACY_DATA_DIRNAME } from "../../system/data-dir.mjs";
 import { activeAccountResidency, fireworksInferenceUrl, isFireworksInferenceUrl } from "../../fireworks/residency.mjs";
 
@@ -88,22 +90,21 @@ export async function restoreOpencodeSnapshot({ configPath, backupPath, backup }
 export const OPENCODE_CONFIG_RELATIVE_PATH = ".config/opencode/opencode.json";
 export const OPENCODE_DATA_RELATIVE_DIR = ".nexus/opencode";
 export const OPENCODE_API_KEY_ENV_REF = "{env:FIREWORKS_API_KEY}";
-export const OPENCODE_FIREWORKS_PROVIDER_ID = "fireworks-ai";
-// The base URL OpenCode's built-in fireworks-ai provider uses. Nexus only
-// writes `options.baseURL` when the account's residency needs another host.
+export const OPENCODE_FIREWORKS_PROVIDER_ID = FIREWORKS_PROVIDER_ID;
+export const OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID = NATIVE_FIREWORKS_PROVIDER_ID;
 export const OPENCODE_FIREWORKS_BASE_URL = FIREWORKS_OPENAI_BASE_URL;
+const OPENCODE_FIREWORKS_NPM = "@ai-sdk/openai-compatible";
 export const OPENCODE_AZURE_PROVIDER_ID = "fireworks-azure";
-export const OPENCODE_MANAGED_PROVIDER_IDS = [OPENCODE_FIREWORKS_PROVIDER_ID, OPENCODE_AZURE_PROVIDER_ID];
 
 /**
  * Every opencode.json write goes through here so a v2 `providers` map can
  * never drift from the managed `provider` entries.
  * @param {string} configPath
  * @param {Record<string, any>} config
- * @param {{ mode?: number }} [opts]
+ * @param {{ mode?: number, providerIds?: string[] }} [opts]
  */
-export async function writeOpencodeConfig(configPath, config, { mode } = {}) {
-  const next = mirrorOpencodeV2Providers(config, OPENCODE_MANAGED_PROVIDER_IDS);
+export async function writeOpencodeConfig(configPath, config, { mode, providerIds = [] } = {}) {
+  const next = mirrorOpencodeV2Providers(config, providerIds);
   await writeJson(configPath, next, { mode });
   return next;
 }
@@ -112,13 +113,31 @@ function isEmptyObject(value) {
   return typeof value === "object" && value !== null && Object.keys(value).length === 0;
 }
 
-/** Drop the provider id Nexus used before `fireworks-ai`; it never had a v2 mirror. */
-function withoutRetiredFireworksProvider(config) {
-  if (!config.provider?.fireworks) {
-    return config;
-  }
-  const { fireworks: _retired, ...provider } = config.provider;
-  return { ...config, provider };
+function dropOwnedOpencodeProvider(config, id) {
+  const next = dropOpencodeProvider(config, id);
+  return isMirroredOpencodeV2Provider(config, id) || next === config
+    ? next
+    : { ...next, providers: config.providers };
+}
+
+function scrubRetainedLegacyOpencodeProvider(config, original, id) {
+  const entry = config.providers?.[id];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return config;
+  const legacyKey = original.provider[id].options?.apiKey;
+  const { apiKey, ...settings } = entry.settings ?? {};
+  const attribution = Object.entries(entry.headers ?? {})
+    .filter(([name, value]) => hasFireconnectAttributionHeader({ [name]: value }))
+    .map(([name]) => name);
+  const headers = omitHeaders(entry.headers, attribution);
+  const hasNexusKey = typeof legacyKey === "string" && apiKey === legacyKey;
+  if (!hasNexusKey && !headers) return config;
+  return {
+    ...config,
+    providers: {
+      ...config.providers,
+      [id]: { ...entry, ...(hasNexusKey ? { settings } : {}), ...(headers ? { headers } : {}) },
+    },
+  };
 }
 
 /**
@@ -179,8 +198,8 @@ export function withoutModelsDevDuplicates(models) {
 
 /**
  * Model ref written to `config.model` for OpenCode. Router aliases and
- * FireRouter use short gateway slugs with provider overrides; catalog models
- * use full accounts/fireworks/... ids so models.dev can resolve them.
+ * FireRouter use short gateway slugs; models in models.dev keep their full
+ * accounts/fireworks/... ids even though Nexus registers its own row.
  * @param {string} modelId
  * @returns {string}
  */
@@ -242,32 +261,35 @@ export function opencodeCurrentModelId(config) {
   if (modelRef.startsWith(azurePrefix)) {
     return modelRef.slice(azurePrefix.length);
   }
-  const prefix = `${OPENCODE_FIREWORKS_PROVIDER_ID}/`;
-  if (modelRef.startsWith(prefix)) {
-    return shortFireworksModelRef(modelRef.slice(prefix.length));
+  const id = opencodeFireworksModelProviderId(config);
+  return id ? shortFireworksModelRef(modelRef.slice(id.length + 1)) : null;
+}
+
+export function opencodeFireworksModelProviderId(config) {
+  return FIREWORKS_PROVIDER_IDS.find((id) => config.model?.startsWith?.(`${id}/`));
+}
+
+export function opencodeConfiguredFireworksProviderId(config) {
+  const id = opencodeFireworksModelProviderId(config);
+  if (id === "fireworks" && !config.provider?.[id] && config.provider?.[OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID]) {
+    return OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID;
   }
-  if (modelRef.startsWith("fireworks/")) {
-    return shortFireworksModelRef(modelRef.slice("fireworks/".length));
-  }
-  return null;
+  return id;
 }
 
 export function opencodeProviderStatus(config) {
-  const prefix = `${OPENCODE_FIREWORKS_PROVIDER_ID}/`;
   const azurePrefix = `${OPENCODE_AZURE_PROVIDER_ID}/`;
   const hasAzure = Boolean(config.provider?.[OPENCODE_AZURE_PROVIDER_ID]);
-  const hasFireworksAi = Boolean(config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID]);
-  const hasLegacy = Boolean(config.provider?.fireworks);
   const model = typeof config.model === "string" ? config.model : "";
   const azureModel = model.startsWith(azurePrefix);
   if (hasAzure && azureModel) {
     return "azure";
   }
-  const fireworksModel = model.startsWith(prefix) || model.startsWith("fireworks/");
-  if ((hasFireworksAi || hasLegacy) && fireworksModel) {
+  const fireworksId = opencodeConfiguredFireworksProviderId(config);
+  if (fireworksId && config.provider?.[fireworksId]) {
     return "fireworks";
   }
-  if (hasAzure || azureModel || hasFireworksAi || hasLegacy || fireworksModel) {
+  if (hasAzure || azureModel || fireworksId || FIREWORKS_PROVIDER_IDS.some((id) => config.provider?.[id])) {
     return "custom";
   }
   return "default";
@@ -275,8 +297,8 @@ export function opencodeProviderStatus(config) {
 
 /**
  * Whether the routing in this opencode.json was written by Nexus, as opposed
- * to the user's own native OpenCode Fireworks provider. `fireworks-azure` is a
- * Nexus-only provider id. On `fireworks-ai` (and the retired `fireworks`),
+ * to the user's own native OpenCode Fireworks provider. `nexus-fireworks` and
+ * `fireworks-azure` are Nexus-only ids. On `fireworks-ai` (and retired `fireworks`),
  * every Nexus `on` since the CLI started sending attribution stamps its own
  * `HTTP-Referer` value, which a hand-written provider does not carry.
  *
@@ -295,15 +317,13 @@ export function isNexusOwnedOpencodeRouting(config) {
   if (status !== "fireworks") {
     return false;
   }
-  return [OPENCODE_FIREWORKS_PROVIDER_ID, "fireworks"].some(
-    (id) => hasFireconnectAttributionHeader(config.provider?.[id]?.options?.headers)
-      && isMirroredOpencodeV2Provider(config, id),
-  );
+  const id = opencodeConfiguredFireworksProviderId(config);
+  return nexusOpencodeProviderIds(config).includes(id) && isMirroredOpencodeV2Provider(config, id);
 }
 
 /**
- * Whether opencode.json holds a provider entry Nexus wrote: `fireworks-azure`
- * (a Nexus-only id), or a `fireworks-ai` / retired `fireworks` entry carrying
+ * Whether opencode.json holds a provider entry Nexus wrote: `nexus-fireworks`,
+ * `fireworks-azure`, or a `fireworks-ai` / retired `fireworks` entry carrying
  * this CLI's attribution header. A Fireworks provider the user set up by hand
  * has neither, so `off` and `uninstall` leave it alone.
  * @param {Record<string, any>} config
@@ -320,10 +340,39 @@ export function hasNexusOpencodeProvider(config) {
  * @returns {string[]}
  */
 function nexusOpencodeProviderIds(config) {
-  const ids = config.provider?.[OPENCODE_AZURE_PROVIDER_ID] ? [OPENCODE_AZURE_PROVIDER_ID] : [];
-  return ids.concat([OPENCODE_FIREWORKS_PROVIDER_ID, "fireworks"].filter(
+  const ids = [OPENCODE_AZURE_PROVIDER_ID, OPENCODE_FIREWORKS_PROVIDER_ID].filter((id) => config.provider?.[id]);
+  return ids.concat(LEGACY_FIREWORKS_PROVIDER_IDS.filter(
     (id) => hasFireconnectAttributionHeader(config.provider?.[id]?.options?.headers),
   ));
+}
+
+export function opencodeWritableFireworksProviderId(config) {
+  const id = opencodeConfiguredFireworksProviderId(config);
+  return id && isNexusOwnedOpencodeRouting(config) ? id : undefined;
+}
+
+export function hasEditedLegacyOpencodeRoute(config) {
+  const id = opencodeConfiguredFireworksProviderId(config);
+  return LEGACY_FIREWORKS_PROVIDER_IDS.includes(id)
+    && nexusOpencodeProviderIds(config).includes(id)
+    && !isMirroredOpencodeV2Provider(config, id);
+}
+
+function opencodeOwnedFireworksProviderId(config) {
+  const selected = opencodeConfiguredFireworksProviderId(config);
+  const owned = nexusOpencodeProviderIds(config);
+  return owned.includes(selected) ? selected : owned.find((id) => id !== OPENCODE_AZURE_PROVIDER_ID);
+}
+
+function withOpencodeCredentials(config, id, apiKey) {
+  const entry = config.provider[id];
+  const provider = { ...entry, options: { ...entry.options, apiKey } };
+  const next = { ...config, provider: { ...config.provider, [id]: provider } };
+  const v2 = config.providers?.[id];
+  if (v2 === undefined) return mirrorOpencodeV2Providers(next, [id]);
+  if (!v2 || typeof v2 !== "object" || Array.isArray(v2)
+      || (id !== OPENCODE_FIREWORKS_PROVIDER_ID && !hasFireconnectAttributionHeader(v2.headers))) return next;
+  return { ...next, providers: { ...config.providers, [id]: { ...v2, settings: { ...v2.settings, apiKey } } } };
 }
 
 export function opencodeOffTouches(config, hasBackup, wasEnabled) {
@@ -332,7 +381,8 @@ export function opencodeOffTouches(config, hasBackup, wasEnabled) {
 
 /**
  * Whether `on` should snapshot the current opencode.json as the config `off`
- * restores. Unrouted configs are always snapshotted. Routed ones are only
+ * restores. Unrouted configs are snapshotted unless a backup already exists
+ * alongside an inactive Nexus provider. Routed ones are only
  * when nothing says Nexus put the routing there: no backup, no enabled flag
  * over a model on a provider entry Nexus wrote, and the routing is not Nexus-owned (the
  * user's own native Fireworks provider, or a v2 entry they edited). A
@@ -341,6 +391,7 @@ export function opencodeOffTouches(config, hasBackup, wasEnabled) {
  * @param {{ config: Record<string, any>, hasBackup: boolean, wasGloballyEnabled: boolean }} args
  */
 export function shouldSnapshotOpencodeConfig({ config, hasBackup, wasGloballyEnabled }) {
+  if (hasBackup && hasNexusOpencodeProvider(config)) return false;
   const status = opencodeProviderStatus(config);
   if (status !== "fireworks" && status !== "azure") {
     return true;
@@ -407,7 +458,7 @@ export function buildOpencodeModelEntry(modelId) {
 /** Auto picker key; resource paths are not gateway Auto model ids. */
 export function opencodeAutoModelKey(modelId) {
   return typeof modelId === "string"
-    ? canonicalAutoModelId(modelId.replace(/^(?:fireworks-ai|fireworks)\//, ""))
+    ? canonicalAutoModelId(withoutOpencodeFireworksPrefix(modelId))
     : "";
 }
 
@@ -449,7 +500,7 @@ function isRowProviderOverride(value) {
 /** Bare slug for a picker key or full resource ref, without a provider prefix. */
 function opencodeRowSlug(modelId) {
   return typeof modelId === "string"
-    ? fireworksModelSlug(modelId.replace(/^(?:fireworks-ai|fireworks)\//i, ""))
+    ? fireworksModelSlug(withoutOpencodeFireworksPrefix(modelId))
     : "";
 }
 
@@ -458,7 +509,7 @@ function isReasoningRowKey(modelId) {
   if (opencodeAutoModelKey(modelId) === AUTO_MODEL_ID) return true;
   const slug = opencodeRowSlug(modelId);
   if (!slug || canonicalAutoModelId(slug) || isFirerouterModelPattern(modelId)) return false;
-  const ref = typeof modelId === "string" ? modelId.replace(/^(?:fireworks-ai|fireworks)\//i, "") : "";
+  const ref = typeof modelId === "string" ? withoutOpencodeFireworksPrefix(modelId) : "";
   // A table key can name a model even when the slug's suffix suggests a router.
   const modelRef = ref.includes("/") ? ref : `accounts/fireworks/models/${ref}`;
   return hasModelReasoningLevels(modelRef) || hasModelReasoningLevels(fullFireworksResourceId(ref));
@@ -580,18 +631,18 @@ export function buildOpencodeAzureModelEntry(deploymentName) {
 
 /** Canonical `provider.models` key — collapses full resource ids and legacy prefixed refs. */
 export function opencodeProviderModelKey(modelId) {
-  const stored = shortFireworksModelRef(normalizeModelId(modelId));
+  const stored = withoutOpencodeFireworksPrefix(shortFireworksModelRef(normalizeModelId(modelId)));
   // Path-shaped gateway IDs (firerouter/...) must match config.model after the
-  // fireworks-ai/ prefix; last-segment collapse would orphan the override.
-  if (
-    stored.includes("/")
-    && !stored.startsWith("accounts/")
-    && !stored.startsWith("fireworks-ai/")
-    && !stored.startsWith("fireworks/")
-  ) {
+  // provider prefix; last-segment collapse would orphan the override.
+  if (stored.includes("/") && !stored.startsWith("accounts/")) {
     return stored;
   }
   return fireworksModelSlug(stored);
+}
+
+function withoutOpencodeFireworksPrefix(ref) {
+  const id = FIREWORKS_PROVIDER_IDS.find((id) => ref.toLowerCase().startsWith(`${id}/`));
+  return id ? ref.slice(id.length + 1) : ref;
 }
 
 function homeFromDataDir(dataDir) {
@@ -602,14 +653,207 @@ function homeFromDataDir(dataDir) {
 }
 
 export function withOpencodeResidencyOptions(options, residency) {
-  const next = { ...options };
-  const inferenceBaseUrl = fireworksInferenceUrl(OPENCODE_FIREWORKS_BASE_URL, residency);
-  if (inferenceBaseUrl !== OPENCODE_FIREWORKS_BASE_URL) {
-    next.baseURL = inferenceBaseUrl;
-  } else if (isFireworksInferenceUrl(next.baseURL, OPENCODE_FIREWORKS_BASE_URL)) {
-    delete next.baseURL;
+  return {
+    ...options,
+    baseURL: fireworksInferenceUrl(OPENCODE_FIREWORKS_BASE_URL, residency),
+  };
+}
+
+// OpenCode reads a `<provider>/<model>` ref from more fields than `model`:
+// `small_model`, and the `model` override of each agent, mode and command.
+const OPENCODE_MODEL_OVERRIDE_SECTIONS = ["agent", "mode", "command"];
+
+function isPlainOpencodeObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Apply `map` to every model ref in opencode.json except the top-level
+ * `model`. `map` returns the ref to write, the same ref to keep it, or
+ * undefined to remove it. Returns `config` itself when nothing changed.
+ * @param {Record<string, any>} config
+ * @param {(ref: string) => string | undefined} map
+ */
+function mapOpencodeModelOverrides(config, map) {
+  let next = config;
+  if (typeof config.small_model === "string") {
+    const ref = map(config.small_model);
+    if (ref !== config.small_model) {
+      const { small_model: _old, ...rest } = next;
+      next = ref === undefined ? rest : { ...next, small_model: ref };
+    }
+  }
+  for (const section of OPENCODE_MODEL_OVERRIDE_SECTIONS) {
+    const entries = config[section];
+    if (!isPlainOpencodeObject(entries)) continue;
+    let changed = false;
+    const mapped = Object.fromEntries(Object.entries(entries).map(([name, entry]) => {
+      if (!isPlainOpencodeObject(entry) || typeof entry.model !== "string") return [name, entry];
+      const ref = map(entry.model);
+      if (ref === entry.model) return [name, entry];
+      changed = true;
+      const { model: _old, ...rest } = entry;
+      return [name, ref === undefined ? rest : { ...entry, model: ref }];
+    }));
+    if (changed) next = { ...next, [section]: mapped };
   }
   return next;
+}
+
+/**
+ * The provider an override ref names, read the way OpenCode reads the
+ * top-level model (see opencodeConfiguredFireworksProviderId): `fireworks/…`
+ * with no `fireworks` entry goes to a configured `fireworks-ai`.
+ * @param {Record<string, any>} config
+ * @param {string} ref
+ */
+function opencodeOverrideProviderId(config, ref) {
+  const slash = ref.indexOf("/");
+  if (slash <= 0) return undefined;
+  const id = ref.slice(0, slash);
+  return id === "fireworks" && !config.provider?.[id] && !config.providers?.[id]
+    && config.provider?.[OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID]
+    ? OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID
+    : id;
+}
+
+function opencodeOverrideModelKey(ref) {
+  return ref.slice(ref.indexOf("/") + 1);
+}
+
+/** Whether `enabled_providers` / `disabled_providers` let OpenCode use `id`. */
+function isOpencodeProviderAllowed(config, id) {
+  const { enabled_providers: enabled, disabled_providers: disabled } = config;
+  return !(Array.isArray(disabled) && disabled.includes(id))
+    && !(Array.isArray(enabled) && !enabled.includes(id));
+}
+
+/** The ids among `ids` that `before` had a provider entry for and `after` has none for, in either map. */
+function removedOpencodeProviderIds(before, after, ids) {
+  return ids.filter((id) => (before.provider?.[id] || before.providers?.[id])
+    && !after.provider?.[id] && !after.providers?.[id]);
+}
+
+/**
+ * Move overrides that named a Nexus provider `after` no longer has (one of
+ * `fromIds`) onto `nexus-fireworks` (unless the user disabled it), so they
+ * keep the Nexus key instead of
+ * falling through to OpenCode's built-in Fireworks provider. A provider kept
+ * in `after` (an edited v2 entry that is the user's) or one the user
+ * disabled keeps its overrides. A key with a row in `rows` (the removed
+ * provider's models, which carry over) stays as written, since the row may
+ * map a custom name to the upstream model; a retired router name moves to
+ * `auto` either way, since Nexus drops rows named after retired routers.
+ * Returns the rewritten config and the moved keys; each needs a
+ * `nexus-fireworks` row.
+ * @param {Record<string, any>} before config before the providers were dropped
+ * @param {Record<string, any>} after config after the providers were dropped
+ * @param {string[]} fromIds
+ * @param {Record<string, any>} [rows]
+ */
+function retargetOpencodeModelOverrides(before, after, fromIds, rows = {}) {
+  if (before.disabled_providers?.includes?.(OPENCODE_FIREWORKS_PROVIDER_ID)) return { config: after, keys: [] };
+  const ids = removedOpencodeProviderIds(before, after, fromIds)
+    .filter((id) => isOpencodeProviderAllowed(before, id));
+  const keys = [];
+  const config = mapOpencodeModelOverrides(after, (ref) => {
+    if (!ids.includes(opencodeOverrideProviderId(before, ref))) return ref;
+    const written = opencodeOverrideModelKey(ref);
+    const key = Object.hasOwn(rows, written) && !isRetiredModelId(written)
+      ? written
+      : opencodeConfigModelRef(dropRetiredModelId(written));
+    if (!key) return ref;
+    keys.push(key);
+    return `${OPENCODE_FIREWORKS_PROVIDER_ID}/${key}`;
+  });
+  return { config, keys };
+}
+
+/** The `provider.models` keys that overrides on `id` select. */
+function opencodeOverrideModelKeys(config, id) {
+  const keys = [];
+  mapOpencodeModelOverrides(config, (ref) => {
+    if (opencodeOverrideProviderId(config, ref) === id) keys.push(opencodeOverrideModelKey(ref));
+    return ref;
+  });
+  return keys;
+}
+
+/**
+ * Point overrides on `id` that select a retired router at `auto`, as the
+ * FireRouter migration does for the top-level model.
+ * @param {Record<string, any>} config
+ * @param {string} id
+ */
+export function retireOpencodeModelOverrides(config, id) {
+  return mapOpencodeModelOverrides(config, (ref) => (
+    opencodeOverrideProviderId(config, ref) === id && isRetiredModelId(opencodeOverrideModelKey(ref))
+      ? `${id}/${AUTO_MODEL_ID}`
+      : ref
+  ));
+}
+
+function splitOpencodeFireworksProvider(config, legacyIds) {
+  const selectedId = opencodeConfiguredFireworksProviderId(config);
+  const { api: _api, env: _env, ...existing } = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID]
+    ?? (legacyIds.includes(selectedId) ? config.provider[selectedId] : undefined)
+    ?? {};
+  return { existing, base: legacyIds.reduce(dropOwnedOpencodeProvider, config) };
+}
+
+function opencodeFireworksProvider(existing, options, models) {
+  return { ...existing, name: "Nexus Fireworks", npm: OPENCODE_FIREWORKS_NPM, options, models };
+}
+
+function allowDedicatedOpencodeProvider(config, legacyId) {
+  const enabled = config.enabled_providers;
+  if (!Array.isArray(enabled) || !enabled.includes(legacyId)
+      || enabled.includes(OPENCODE_FIREWORKS_PROVIDER_ID)
+      || config.disabled_providers?.includes?.(legacyId)) {
+    return config;
+  }
+  return { ...config, enabled_providers: [...enabled, OPENCODE_FIREWORKS_PROVIDER_ID] };
+}
+
+function authoredOpencodeRow(ref, modelId, prior) {
+  return withAuthoredOpencodeReasoningEffort(ref, {
+    ...buildOpencodeModelEntry(modelId),
+    ...preservedOpencodeEffort(prior),
+  }, OPENCODE_FIREWORKS_NPM);
+}
+
+export function migrateOpencodeFireworksProvider(config, catalogModelIds) {
+  const id = opencodeWritableFireworksProviderId(config);
+  if (!LEGACY_FIREWORKS_PROVIDER_IDS.includes(id)
+      || config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID]
+      || config.providers?.[OPENCODE_FIREWORKS_PROVIDER_ID]) {
+    return null;
+  }
+  const { existing, base: split } = splitOpencodeFireworksProvider(config, [id]);
+  const selected = dropRetiredModelId(config.model.slice(opencodeFireworksModelProviderId(config).length + 1));
+  if (!selected) return null;
+  const { config: base, keys: overrideKeys } = retargetOpencodeModelOverrides(config, split, [id], existing.models ?? {});
+  const models = Object.fromEntries(Object.entries(existing.models ?? {}).filter(([ref]) => !isRetiredModelId(ref)));
+  for (const [ref, modelId] of [
+    [selected, selected],
+    [AUTO_MODEL_ID, AUTO_MODEL_ID],
+    ...overrideKeys.map((key) => [key, key]),
+    ...catalogModelIds.map((modelId) => [opencodeConfigModelRef(modelId), modelId]),
+  ]) {
+    if (ref && !Object.hasOwn(models, ref)) models[ref] = authoredOpencodeRow(ref, modelId);
+  }
+  const options = {
+    ...withOpencodeResidencyOptions(existing.options, activeAccountResidency(HARNESS.OPENCODE)),
+    ...(existing.options?.baseURL ? { baseURL: existing.options.baseURL } : {}),
+  };
+  return {
+    ...allowDedicatedOpencodeProvider(base, id),
+    model: `${OPENCODE_FIREWORKS_PROVIDER_ID}/${selected}`,
+    provider: {
+      ...base.provider,
+      [OPENCODE_FIREWORKS_PROVIDER_ID]: opencodeFireworksProvider(existing, options, models),
+    },
+  };
 }
 
 export async function enableOpencodeFireworks({
@@ -648,14 +892,7 @@ export async function enableOpencodeFireworks({
     throw new Error(MISSING_FIREWORKS_API_KEY_MESSAGE);
   }
   const prefix = `${OPENCODE_FIREWORKS_PROVIDER_ID}/`;
-  const modelRef = typeof config.model === "string" ? config.model : "";
-  // Model precedence: explicit request > model already configured by a previous
-  // `on` > default. A repeat `on` without --model must not reset the user's choice.
-  const currentModelId = modelRef.startsWith(prefix)
-    ? modelRef.slice(prefix.length)
-    : modelRef.startsWith("fireworks/")
-      ? modelRef.slice("fireworks/".length)
-      : "";
+  const currentModelId = opencodeProviderStatus(config) === "azure" ? null : opencodeCurrentModelId(config);
 
   // A plain re-`on` drops a carried-over FireRouter selection to `auto`;
   // (a FireRouter `--model` is rejected at admission, so `modelId` is never one from the CLI).
@@ -673,8 +910,15 @@ export async function enableOpencodeFireworks({
     await writeJson(backupPath, { configPath: path.resolve(configPath), snapshot }, { mode: 0o600 });
   }
 
-  const base = dropOpencodeProvider(withoutRetiredFireworksProvider(config), OPENCODE_AZURE_PROVIDER_ID);
-  const existing = base.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID] ?? {};
+  const legacyIds = nexusOpencodeProviderIds(config).filter((id) => LEGACY_FIREWORKS_PROVIDER_IDS.includes(id));
+  const { existing, base: fireworksBase } = splitOpencodeFireworksProvider(config, legacyIds);
+  const separated = legacyIds.reduce((next, id) => scrubRetainedLegacyOpencodeProvider(next, config, id), fireworksBase);
+  const dropped = dropOwnedOpencodeProvider(separated, OPENCODE_AZURE_PROVIDER_ID);
+  // Overrides on a retired router move to `auto`, as the model does.
+  const { config: retargeted, keys: overrideKeys } = retargetOpencodeModelOverrides(
+    config, dropped, legacyIds, existing.models ?? {},
+  );
+  const base = retireOpencodeModelOverrides(retargeted, OPENCODE_FIREWORKS_PROVIDER_ID);
   // FireRouter BYOK header (x-anthropic-api-key) lets the gateway pass hard
   // requests through to Anthropic. Drop any stale one when none is supplied
   // (e.g. switching firerouter → a direct model). x-openai-api-key is dropped
@@ -717,22 +961,15 @@ export async function enableOpencodeFireworks({
     /** @type {Record<string, { name: string, modalities?: { input: string[] }, reasoning?: boolean, reasoning_options?: object[], variants?: Record<string, object> }>} */
     const out = {};
     for (const id of ids) {
-      if (!opencodeNeedsProviderModelOverride(id)) {
-        continue;
-      }
       const normalized = normalizeModelId(id);
-      const stored = opencodeProviderModelKey(normalized);
+      const stored = opencodeConfigModelRef(normalized);
       if (stored) {
-        const prior = priorModels[stored];
+        const prior = priorModels[stored] ?? priorModels[opencodeProviderModelKey(normalized)];
         // OpenCode rejects the whole file over one malformed value, so only
         // effort settings it can load carry over; the rest is rebuilt.
-        // Nexus authors this row (the model is absent from OpenCode's
-        // catalog), so it carries the reasoning flag unless the carried-over
-        // settings or the provider SDK say otherwise.
-        out[stored] = withAuthoredOpencodeReasoningEffort(stored, {
-          ...buildOpencodeModelEntry(normalized),
-          ...preservedOpencodeEffort(prior),
-        }, existing.npm);
+        // Nexus authors this row, so it carries the reasoning flag unless
+        // the carried-over settings or the provider SDK say otherwise.
+        out[stored] = authoredOpencodeRow(stored, normalized, prior);
       }
     }
     return out;
@@ -759,30 +996,58 @@ export async function enableOpencodeFireworks({
     keepUnserved: (id) => isAutoModelId(id) && !isAutoInstantModelId(id),
   });
   const keep = new Set(ids);
-  let models = {
+  const models = {
     ...Object.fromEntries(Object.entries(prior).filter(([key]) => keep.has(keyOf(key)))),
     // Fresh entries overwrite kept rows (metadata refresh) and fill the gaps.
     ...buildModels(ids.filter((id) => (catalogAvailable && served.has(id)) || !priorIds.has(id)), prior),
   };
-  models = Object.fromEntries(Object.entries(withoutModelsDevDuplicates(models))
-    .map(([id, entry]) => [id, withOpencodeReasoningEffort(id, entry, existing.npm)]));
+  const selectedKey = opencodeConfigModelRef(resolvedModel);
+  const selectedAliases = Object.keys(models).filter((id) => id !== selectedKey && keyOf(id) === keyOf(selectedKey));
+  const selectedPrior = models[selectedKey] ?? models[opencodeProviderModelKey(resolvedModel)]
+    ?? models[keyOf(selectedKey)] ?? models[selectedAliases[0]];
+  const selectedFullId = keyOf(selectedKey);
+  if (selectedFullId !== selectedKey && selectedFullId.startsWith("accounts/")) {
+    delete models[selectedFullId];
+  }
+  for (const [id, entry] of Object.entries(models)) {
+    const canonical = isModelsDevDuplicate(id) ? fullFireworksResourceId(id) : id;
+    if (id !== canonical) {
+      models[canonical] ??= authoredOpencodeRow(canonical, canonical, entry);
+      delete models[id];
+    }
+    models[canonical] = withOpencodeReasoningEffort(canonical, models[canonical], OPENCODE_FIREWORKS_NPM);
+  }
   // The model being enabled may be a catalog-missing model the reasoning
   // table does not list yet; its row is Nexus-managed on this path even
   // when a previous release wrote it without the flag.
-  const selectedKey = opencodeProviderModelKey(storedModel);
-  if (selectedKey && models[selectedKey]) {
-    models[selectedKey] = withAuthoredOpencodeReasoningEffort(selectedKey, models[selectedKey], existing.npm);
+  models[selectedKey] = withAuthoredOpencodeReasoningEffort(selectedKey,
+    models[selectedKey] ?? authoredOpencodeRow(selectedKey, resolvedModel, selectedPrior),
+    OPENCODE_FIREWORKS_NPM);
+  // Overrides on this provider keep their row: one the catalog plan pruned
+  // comes back from the prior config (it may map a custom name), without a
+  // row-level SDK, so the Nexus key only goes to this provider's SDK. Keys
+  // just moved off a legacy Nexus provider with no row get a Nexus one.
+  const movedKeys = new Set(overrideKeys);
+  for (const key of new Set([...overrideKeys, ...opencodeOverrideModelKeys(base, OPENCODE_FIREWORKS_PROVIDER_ID)])) {
+    if (Object.hasOwn(models, key)) continue;
+    if (isPlainOpencodeObject(prior[key])) {
+      const { provider: _sdk, ...row } = prior[key];
+      models[key] = row;
+    } else if (movedKeys.has(key)) {
+      models[key] = authoredOpencodeRow(key, normalizeModelId(key));
+    }
   }
   const hasLiteralSecret = Boolean(storedApiKey)
     || Object.keys(byokHeaders ?? {}).length > 0;
   const next = await writeOpencodeConfig(configPath, {
-    ...base,
+    ...allowDedicatedOpencodeProvider(base, legacyIds.includes("fireworks") && !legacyIds.includes(OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID)
+      ? "fireworks" : OPENCODE_NATIVE_FIREWORKS_PROVIDER_ID),
     provider: {
       ...base.provider,
-      [OPENCODE_FIREWORKS_PROVIDER_ID]: { ...existing, options: nextOptions, models },
+      [OPENCODE_FIREWORKS_PROVIDER_ID]: opencodeFireworksProvider(existing, nextOptions, models),
     },
-    model: `${prefix}${opencodeConfigModelRef(resolvedModel)}`,
-  }, { mode: hasLiteralSecret ? 0o600 : undefined });
+    model: `${prefix}${selectedKey}`,
+  }, { mode: hasLiteralSecret ? 0o600 : undefined, providerIds: [OPENCODE_FIREWORKS_PROVIDER_ID] });
   // The Fireworks sidebar card (OpenCode 2.x). After the config write, so the
   // plugin folder only exists while Nexus routes OpenCode.
   await installOpencodePlugin(configPath);
@@ -835,7 +1100,9 @@ export async function enableOpencodeAzure({
   // Azure traffic doesn't go to Fireworks: drop the "Hosted on Fireworks"
   // sidebar card a Fireworks `on` installed.
   await removeOpencodePlugin(configPath);
-  const base = dropOpencodeProvider(withoutRetiredFireworksProvider(config), OPENCODE_FIREWORKS_PROVIDER_ID);
+  const base = nexusOpencodeProviderIds(config)
+    .filter((id) => id !== OPENCODE_AZURE_PROVIDER_ID)
+    .reduce(dropOwnedOpencodeProvider, config);
   const existing = base.provider?.[OPENCODE_AZURE_PROVIDER_ID] ?? {};
   const resolvedModel = modelId || opencodeProviderStatus(config) === "azure"
     ? (modelId || opencodeCurrentModelId(config) || DEFAULT_AZURE_MODEL)
@@ -860,7 +1127,7 @@ export async function enableOpencodeAzure({
     ...base,
     provider: { ...base.provider, [OPENCODE_AZURE_PROVIDER_ID]: azureProvider },
     model: `${OPENCODE_AZURE_PROVIDER_ID}/${resolvedModel}`,
-  }, { mode: apiKeyFromFlag ? 0o600 : undefined });
+  }, { mode: apiKeyFromFlag ? 0o600 : undefined, providerIds: [OPENCODE_AZURE_PROVIDER_ID] });
   return {
     model: next.model,
     baseUrl: normalizedBaseUrl,
@@ -903,10 +1170,7 @@ async function disableOpencodeFireworksConfig({ configPath, dataDir, wasEnabled 
   }
   const liveConfig = await readJsonIfExists(configPath);
   const ours = nexusOpencodeProviderIds(liveConfig);
-  let stripped = ours.reduce(
-    (config, id) => (id === "fireworks" ? withoutRetiredFireworksProvider(config) : dropOpencodeProvider(config, id)),
-    liveConfig,
-  );
+  let stripped = ours.reduce(dropOwnedOpencodeProvider, liveConfig);
   if (typeof stripped.model === "string" && ours.some((id) => stripped.model.startsWith(`${id}/`))) {
     const { model: _model, ...rest } = stripped;
     stripped = rest;
@@ -927,7 +1191,7 @@ async function disableOpencodeFireworksConfig({ configPath, dataDir, wasEnabled 
 }
 
 /**
- * Re-bake the gateway `fireworks-ai` provider's `options.apiKey` after a
+ * Re-bake the gateway provider's `options.apiKey` after a
  * login`/rotation. Converts legacy env-reference auth to a literal. Skips
  * unmanaged providers and Azure routes.
  * @param {{ configPath: string, fireworksKey: string }} opts
@@ -937,49 +1201,47 @@ export async function refreshOpencodeGatewayKey({ configPath, fireworksKey }) {
   const key = fireworksKey?.trim();
   if (!key) return false;
   const config = await readJsonIfExists(configPath);
-  const gateway = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID];
+  const id = opencodeOwnedFireworksProviderId(config);
+  if (!id) return false;
+  const gateway = config.provider?.[id];
+  const v2 = config.providers?.[id];
+  if ([gateway?.api || gateway?.options?.baseURL, v2?.settings?.baseURL]
+    .some((endpoint) => endpoint && !isFireworksInferenceUrl(endpoint, OPENCODE_FIREWORKS_BASE_URL))) return false;
   const current = gateway?.options?.apiKey;
   const envReference = opencodeAuthKeyMode(typeof current === "string" ? current : "") === "env-reference";
   const rotatable = typeof current === "string" && isFireworksShapedKey(current) && current !== key;
   if (!envReference && !rotatable) {
     return false;
   }
-  await writeOpencodeConfig(configPath, {
-    ...config,
-    provider: {
-      ...config.provider,
-      [OPENCODE_FIREWORKS_PROVIDER_ID]: {
-        ...gateway,
-        options: { ...gateway.options, apiKey: key },
-      },
-    },
-  }, { mode: 0o600 });
+  await writeOpencodeConfig(configPath, withOpencodeCredentials(config, id, key), { mode: 0o600 });
   return true;
 }
 
 /**
- * Drop saved provider keys from the gateway `fireworks-ai` provider's
+ * Drop saved provider keys from the gateway provider's
  * `options.headers`, after `nexus auto --unset anthropic-api-key` / `--unset openai-api-key`.
  * @param {{ configPath: string, headerNames: string[] }} opts
  * @returns {Promise<boolean>} whether opencode.json changed
  */
 export async function removeOpencodeSavedProviderKeys({ configPath, headerNames }) {
   const config = await readJsonIfExists(configPath);
-  const gateway = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID];
+  const id = opencodeOwnedFireworksProviderId(config);
+  if (!id) return false;
+  const gateway = config.provider?.[id];
+  const v2 = config.providers?.[id];
   const headers = omitHeaders(gateway?.options?.headers, headerNames);
-  if (!headers) {
-    return false;
+  const v2Headers = id === OPENCODE_FIREWORKS_PROVIDER_ID || hasFireconnectAttributionHeader(v2?.headers)
+    ? omitHeaders(v2?.headers, headerNames)
+    : null;
+  if (!headers && !v2Headers) return false;
+  if (headers) {
+    const { headers: _dropped, ...options } = gateway.options;
+    config.provider[id] = { ...gateway, options: Object.keys(headers).length ? { ...options, headers } : options };
   }
-  const { headers: _dropped, ...options } = gateway.options;
-  await writeOpencodeConfig(configPath, {
-    ...config,
-    provider: {
-      ...config.provider,
-      [OPENCODE_FIREWORKS_PROVIDER_ID]: {
-        ...gateway,
-        options: Object.keys(headers).length ? { ...options, headers } : options,
-      },
-    },
-  }, { mode: 0o600 });
+  if (v2Headers) {
+    const { headers: _dropped, ...entry } = v2;
+    config.providers[id] = Object.keys(v2Headers).length ? { ...entry, headers: v2Headers } : entry;
+  }
+  await writeOpencodeConfig(configPath, config, { mode: 0o600 });
   return true;
 }

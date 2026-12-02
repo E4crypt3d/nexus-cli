@@ -29,6 +29,7 @@ import {
 import {
   CURSOR_DATA_RELATIVE_DIR,
   CURSOR_FIREWORKS_ONLY_NOTE,
+  cursorFireworksOnlyNote,
 } from "../../harnesses/cursor/core.mjs";
 import {
   VSCODE_DATA_RELATIVE_DIR,
@@ -226,14 +227,14 @@ function configHarnessHelp(id, label, { configPath, configPathNote = "", codexNo
   );
 }
 
-function ideHarnessHelp(id, label, { pathFlag, pathDesc, note }) {
+function ideHarnessHelp(id, label, { pathFlag, pathDesc, note, displayId = id }) {
   const onOpts = standardOnOpts({ azure: Boolean(getHarness(id).azure) });
   onOpts.push(["--force", `Write while ${label} is running (not recommended).`]);
 
   return helpLines(
-    `Usage: ${CLI_NAME} ${id} [command] [options]`,
+    `Usage: ${CLI_NAME} ${displayId} [command] [options]`,
     "",
-    `Route ${label} through Fireworks. Bare \`${CLI_NAME} ${id}\` runs on.`,
+    `Route ${label} through Fireworks. Bare \`${CLI_NAME} ${displayId}\` runs on.`,
     "",
     note,
     "",
@@ -321,8 +322,18 @@ export function printHelp(topic = "") {
     cursor: ideHarnessHelp("cursor", "Cursor", {
       pathFlag: "--db-path <path>",
       pathDesc: "Explicit Cursor state.vscdb path.",
-      note: "Quit Cursor before on/off (Cmd-Q). status is read-only. "
+      note: "Also routes Grok Build (Cursor's new name; `nexus grok` is the same command). "
+        + "Quit Cursor or Grok Build before on/off (Cmd-Q). status is read-only. "
         + `${CURSOR_FIREWORKS_ONLY_NOTE}`,
+    }),
+    // `grok` is an alias for the cursor harness: Grok Build is Cursor renamed.
+    grok: ideHarnessHelp("cursor", "Grok Build", {
+      displayId: "grok",
+      pathFlag: "--db-path <path>",
+      pathDesc: "Explicit state.vscdb path (Grok Build keeps Cursor's).",
+      note: "Grok Build is Cursor's new name and shares its settings, so this is the same as `nexus cursor`. "
+        + "Quit Grok Build (and Cursor, if it's open) before on/off (Cmd-Q). status is read-only. "
+        + cursorFireworksOnlyNote({ command: "grok", label: "Grok Build" }),
     }),
     vscode: ideHarnessHelp("vscode", "VS Code Chat", {
       pathFlag: "--vscode-path <path>",

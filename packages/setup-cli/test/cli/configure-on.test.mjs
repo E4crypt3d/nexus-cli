@@ -72,7 +72,7 @@ describe("configure to harness on propagation", () => {
 
     const config = JSON.parse(await readFile(opencodeConfigPath(home), "utf8"));
     assert.equal(
-      config.provider["fireworks-ai"].options.apiKey,
+      config.provider["nexus-fireworks"].options.apiKey,
       "fw_test_key_12345",
     );
   });
@@ -126,7 +126,7 @@ describe("configure to harness on propagation", () => {
 
     const config = JSON.parse(await readFile(opencodeConfigPath(home), "utf8"));
     assert.equal(
-      config.provider["fireworks-ai"].options.headers["x-anthropic-api-key"],
+      config.provider["nexus-fireworks"].options.headers["x-anthropic-api-key"],
       "sk-ant-global-key-12345",
     );
   });

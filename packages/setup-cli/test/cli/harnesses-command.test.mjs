@@ -36,7 +36,13 @@ describe("fireconnect harnesses", () => {
 
   it("lists every registered harness and alias exactly once", () => {
     const commands = HARNESS_COMMANDS.map((row) => row.command);
-    assert.deepEqual([...commands].sort(), [...HARNESSES, ...Object.keys(HARNESS_ALIASES)].sort());
+    // `grok` (Grok Build, Cursor renamed) shares Cursor's install footprint on
+    // every platform, so a second row could only repeat Cursor's install state.
+    // It is listed on the cursor row's name and in `nexus cursor help` instead.
+    const unlisted = new Set(["grok"]);
+    const listedAliases = Object.keys(HARNESS_ALIASES).filter((alias) => !unlisted.has(alias));
+    assert.deepEqual([...commands].sort(), [...HARNESSES, ...listedAliases].sort());
+    assert.ok(unlisted.has("grok") && HARNESS_ALIASES.grok === "cursor");
   });
 
   it("reports nothing connected on a fresh machine", async () => {
@@ -66,6 +72,9 @@ describe("fireconnect harnesses", () => {
       const { harnesses } = JSON.parse(await captureHarnessesOutput(home, { json: true }));
       assert.deepEqual(harnesses.filter((row) => row.connected).map((row) => row.command), ["claude-desktop"]);
       assert.equal(harnesses.find((row) => row.command === "chatgpt").id, "codex");
+      // `grok` is an alias of cursor, not a second row: they share one install.
+      assert.equal(harnesses.find((row) => row.command === "grok"), undefined);
+      assert.equal(harnesses.find((row) => row.command === "cursor").name, "Cursor IDE / Grok Build");
       assert.match(await captureHarnessesOutput(home), /claude-desktop\s+Claude Desktop \(Limited\)\s+on/);
     });
   });

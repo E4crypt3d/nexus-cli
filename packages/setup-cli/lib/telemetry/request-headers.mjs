@@ -1,5 +1,8 @@
 import { HARNESS } from "../harness/id.mjs";
 import { readLocalVersion } from "../system/version.mjs";
+import { isLegacyFireconnectUserAgent } from "../harnesses/opencode/nexus-plugin/attribution.mjs";
+
+export { hasFireconnectAttributionHeader } from "../harnesses/opencode/nexus-plugin/attribution.mjs";
 
 export const FIRECONNECT_TELEMETRY_HEADER_NAMES = Object.freeze([
   "x-firerouter-harness",
@@ -60,32 +63,6 @@ const LEGACY_REFERER = /(?<![\w/.-])(?:fireconnect\/(?:unknown|v\d+\.\d+\.\d+(?:
  */
 export function retargetLegacyReferer(text) {
   return text.replace(LEGACY_REFERER, telemetryReferer());
-}
-
-function isLegacyFireconnectUserAgent(name, value) {
-  return name.toLowerCase() === "user-agent"
-    && /^(?:fireconnect|nexus)\/(?:unknown|\d+\.\d+\.\d+)$/i.test(String(value).trim());
-}
-
-const ATTRIBUTION_REFERER = /^(?:nexus|fireconnect)\/(?:unknown|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
-
-/**
- * Whether a header map carries this CLI's own attribution: the
- * `HTTP-Referer` value {@link telemetryReferer} writes (or its pre-rename
- * `fireconnect/` form), or a legacy CLI `User-Agent`. Header names alone
- * are generic (any client can send `X-Title`); these values are unique to
- * this CLI, so they mark a provider entry Nexus wrote.
- * @param {unknown} headers
- */
-export function hasFireconnectAttributionHeader(headers) {
-  if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
-    return false;
-  }
-  return Object.entries(headers).some(([name, value]) => (
-    name.toLowerCase() === "http-referer"
-      && typeof value === "string"
-      && ATTRIBUTION_REFERER.test(value.trim())
-  ) || isLegacyFireconnectUserAgent(name, value));
 }
 
 function stripFireconnectTelemetryHeaders(headers = {}) {

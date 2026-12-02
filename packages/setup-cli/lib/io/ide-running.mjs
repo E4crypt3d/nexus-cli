@@ -158,11 +158,43 @@ function anyDarwinPgrepHitMatches(pgrepOutput, cmdlineMatches) {
 }
 
 /**
+ * `pgrep` arguments for a spec pattern, limited to the current user's
+ * processes: another account's IDE writes its own home's store, so it must
+ * not block (or be mistaken for) this user's. Without a uid (no `getuid`),
+ * every user's processes are matched, as before.
+ * @param {string} pattern
+ * @param {number | null} [uid] defaults to this process's uid; null matches every user
+ * @returns {string[]}
+ */
+export function pgrepArgs(pattern, uid = typeof process.getuid === "function" ? process.getuid() : undefined) {
+  return [...(Number.isInteger(uid) ? ["-u", String(uid)] : []), "-f", pattern];
+}
+
+/**
+ * Run `pgrep` for this user's processes, falling back to every user's when
+ * this `pgrep` rejects `-u` (BusyBox's does). A rejected option prints usage
+ * on stderr; a plain "no match" exits non-zero silently. Treating the
+ * rejection as "not running" would let writes through while the IDE is open,
+ * so the guard stays on, just without the per-user filter.
+ * @param {string} pattern
+ * @param {typeof spawnSync} [spawn]
+ * @returns {{ status: number | null, stdout: string }}
+ */
+export function runPgrep(pattern, spawn = spawnSync) {
+  const args = pgrepArgs(pattern);
+  const r = spawn("pgrep", args, { encoding: "utf8" });
+  if (r.status !== 0 && args[0] === "-u" && String(r.stderr ?? "").trim()) {
+    return spawn("pgrep", pgrepArgs(pattern, null), { encoding: "utf8" });
+  }
+  return r;
+}
+
+/**
  * @param {IdeProcessSpec} spec
+ * @param {{ platform?: string, spawn?: typeof spawnSync }} [deps] injectable for tests
  * @returns {boolean} true if the IDE GUI process is currently running.
  */
-export function isIdeRunning(spec) {
-  const platform = os.platform();
+export function isIdeRunning(spec, { platform = os.platform(), spawn = spawnSync } = {}) {
   try {
     if (platform === "win32") {
       const r = spawnSyncCommand("tasklist", ["/NH"], { encoding: "utf8" });
@@ -173,8 +205,8 @@ export function isIdeRunning(spec) {
       return r.status === 0 && re.test(r.stdout || "");
     }
     const pattern = platform === "darwin" ? spec.darwinPattern : spec.linuxPattern;
-    const r = spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" });
-    if (r.status !== 0 || !r.stdout.trim()) {
+    const r = runPgrep(pattern, spawn);
+    if (r.status !== 0 || !String(r.stdout ?? "").trim()) {
       return false;
     }
     if (platform === "linux" && spec.linuxCmdlineMatches) {

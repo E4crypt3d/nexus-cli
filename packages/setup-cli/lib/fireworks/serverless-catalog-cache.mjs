@@ -115,7 +115,10 @@ export function readCatalogCache(home) {
     const snapshot = deserializeSnapshot(hasWrapper ? value.snapshot : value);
     const cachedAt = hasWrapper && Number.isFinite(value.cachedAt) ? value.cachedAt : 0;
     const keyFingerprint = hasWrapper && typeof value.keyFingerprint === "string" ? value.keyFingerprint : "";
-    return { cachedAt, snapshot, keyFingerprint };
+    const gatewayFingerprint = hasWrapper && typeof value.gatewayFingerprint === "string"
+      ? value.gatewayFingerprint
+      : "";
+    return { cachedAt, snapshot, keyFingerprint, gatewayFingerprint };
   } catch {
     return null;
   }
@@ -138,7 +141,7 @@ function loadPersistedSnapshot() {
   return readCatalogCache()?.snapshot ?? null;
 }
 
-function persistSnapshot(snapshot, keyFingerprint) {
+function persistSnapshot(snapshot, keyFingerprint, gatewayFingerprint = "") {
   const cachedAt = snapshot ? Date.now() : null;
   try {
     const file = cacheFilePath();
@@ -150,6 +153,7 @@ function persistSnapshot(snapshot, keyFingerprint) {
     writeFileAtomicSync(file, JSON.stringify({
       cachedAt,
       ...(keyFingerprint ? { keyFingerprint } : {}),
+      ...(gatewayFingerprint ? { gatewayFingerprint } : {}),
       snapshot: serializeSnapshot(snapshot),
     }), { mode: 0o600 });
   } catch {
@@ -176,13 +180,17 @@ export function setServerlessCatalogSnapshot(snapshot) {
  * process can recover the last-known catalog (e.g. offline registration or
  * `off` cleanup). Only call with a freshly-fetched authoritative snapshot.
  * @param {ServerlessCatalogSnapshot | null} snapshot
- * @param {{ apiKey?: string }} [options] the key the catalog was fetched with.
+ * @param {{ apiKey?: string, gatewayUrl?: string }} [options] the key and gateway origin the catalog was fetched with.
  * @returns {number | null} Snapshot time, or null when clearing.
  */
-export function cacheServerlessCatalogSnapshot(snapshot, { apiKey = "" } = {}) {
+export function cacheServerlessCatalogSnapshot(snapshot, { apiKey = "", gatewayUrl = "" } = {}) {
   activeSnapshot = snapshot;
   snapshotResolved = true;
-  return persistSnapshot(snapshot, apiKey ? catalogKeyFingerprint(apiKey) : "");
+  return persistSnapshot(
+    snapshot,
+    apiKey ? catalogKeyFingerprint(apiKey) : "",
+    gatewayUrl ? catalogKeyFingerprint(gatewayUrl) : "",
+  );
 }
 
 /**

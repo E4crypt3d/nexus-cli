@@ -46,13 +46,23 @@ describe("harness help flag contract", () => {
   });
 
   it("renders one blank line between sections, never two", () => {
-    for (const harnessId of [...HARNESSES, "chatgpt"]) {
+    for (const harnessId of [...HARNESSES, "chatgpt", "grok"]) {
       const help = helpTextFor(harnessId);
       assert.doesNotMatch(help, /\n\n\n/, `${harnessId}: help has a doubled blank line`);
       if (/runs on\./.test(help)) {
         assert.match(help, /runs on\.\n\n\S/, `${harnessId}: no single blank line after the route line`);
       }
     }
+    // The alias help names the command the user typed, not the canonical one.
+    assert.match(helpTextFor("grok"), /^Usage: nexus grok \[command\]/m);
+    assert.match(helpTextFor("grok"), /Bare `nexus grok` runs on\./);
+    // An open Cursor blocks `nexus grok on`/`off` too, so the alias help names it.
+    assert.match(helpTextFor("grok"), /Quit Grok Build \(and Cursor, if it's open\)/);
+    // `grok` has no row of its own in the harness list, so cursor's help names it.
+    assert.match(helpTextFor("cursor"), /`nexus grok` is the same command/);
+    // The alias help points its user at the alias, not at `nexus cursor`.
+    assert.match(helpTextFor("grok"), /Grok Build's built-ins are hidden\. Run `nexus grok off` to restore them\./);
+    assert.doesNotMatch(helpTextFor("grok"), /nexus cursor off/);
     for (const harnessId of ["codex", "chatgpt"]) {
       assert.match(helpTextFor(harnessId), /runs on\.\n\nThe Codex CLI/, `${harnessId}: note not separated from the route line`);
     }

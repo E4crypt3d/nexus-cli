@@ -121,6 +121,7 @@ describe("Ultra-fast usage pricing by plan", () => {
   it("finds no standard price for a ref that isn't an Ultra-fast model", () => {
     assert.equal(standardPricingForUltrafast("some-unlisted-model-ultrafast"), null);
     assert.equal(standardPricingForUltrafast(ULTRAFAST)?.input, 0.30);
+    assert.equal(standardPricingForUltrafast("accounts/fireworks/routers/kimi-k3p1-pro-ultrafast")?.input, 2.00);
   });
 
   it("keeps the Ultra-fast rate, as a real price, when no standard price is known", () => {

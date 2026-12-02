@@ -7,6 +7,8 @@ import { HARNESS } from "./id.mjs";
 import { appUserDataDir } from "../io/user-data-dir.mjs";
 import { desktopDataDir } from "../harnesses/claude-desktop/lineup.mjs";
 import { vscodeInstallCandidates } from "../harnesses/vscode/install.mjs";
+import { CURSOR_APP_BUNDLES, cursorAppImagePattern } from "../harnesses/cursor/app-label.mjs";
+import { hasFootprint } from "../io/footprint.mjs";
 import { stableNodeExec } from "../system/node-exec.mjs";
 import { windowsProgramFilesRoots, withDefaultWindowsProgramFilesRoots } from "../system/windows-install-roots.mjs";
 
@@ -21,7 +23,7 @@ import { windowsProgramFilesRoots, withDefaultWindowsProgramFilesRoots } from ".
  *   hint: string,
  *   commands: string[],
  *   paths: string[],
- *   entries: { dir: string, pattern: RegExp }[],
+ *   entries: { dir: string, pattern: RegExp, file?: boolean }[],
  * }} InstallSpec
  *
  * @typedef {"installed" | "missing" | "unknown"} InstallState
@@ -148,28 +150,24 @@ export function commandFallbackDirs(home, { env = process.env, platform = proces
   ];
 }
 
-/**
- * Whether `candidate` is a footprint of an install: a file, or a folder with
- * at least one entry. An empty folder doesn't count, since config folders are
- * often created (by Nexus's `on`, or by other tools) before anything is
- * installed.
- *
- * @param {string} candidate
- */
-export function hasFootprint(candidate) {
-  try {
-    const stats = statSync(candidate);
-    if (stats.isFile()) return true;
-    return stats.isDirectory() && readdirSync(candidate).length > 0;
-  } catch {
-    return false;
-  }
-}
+export { hasFootprint };
 
-/** Whether `dir` has an entry whose name matches `pattern`. */
-function hasEntryMatching(dir, pattern) {
+/**
+ * Whether `dir` has an entry whose name matches `pattern`. With `file`, the
+ * entry must be a file (or a link to one): an AppImage is a single file, so a
+ * folder that merely carries its name isn't an install.
+ */
+function hasEntryMatching(dir, pattern, { file = false } = {}) {
   try {
-    return readdirSync(dir).some((name) => pattern.test(name));
+    return readdirSync(dir).some((name) => {
+      if (!pattern.test(name)) return false;
+      if (!file) return true;
+      try {
+        return statSync(path.join(dir, name)).isFile();
+      } catch {
+        return false;
+      }
+    });
   } catch {
     return false;
   }
@@ -210,7 +208,7 @@ export function harnessInstallSpecs(home, { env = process.env, platform = proces
   const appImageDirs = linux
     ? [path.join(home, "Applications"), path.join(home, ".local", "bin"), path.join(home, "AppImages"), sys("opt")]
     : [];
-  const appImages = (pattern) => appImageDirs.map((dir) => ({ dir, pattern }));
+  const appImages = (pattern) => appImageDirs.map((dir) => ({ dir, pattern, file: true }));
   const flatpak = (id) => (linux
     ? [sys("var", "lib", "flatpak", "app", id), path.join(home, ".local", "share", "flatpak", "app", id)]
     : []);
@@ -280,11 +278,15 @@ export function harnessInstallSpecs(home, { env = process.env, platform = proces
       ],
     ),
     [HARNESS.PI]: spec("the `pi` command or Pi's session history", ["pi"], [path.join(home, ".pi", "agent", "sessions")]),
+    // Grok Build is Cursor renamed (`Grok Build.app`, sharing Cursor's
+    // user-data folder), so its bundle and AppImage count as a Cursor install.
+    // Its shell command is not counted: Grok Build also names a separate
+    // terminal tool, so a bare `grok-build` on PATH can't tell the two apart.
     [HARNESS.CURSOR]: spec(
-      "the `cursor` command, the Cursor app, or Cursor's own logs",
+      "the `cursor` command, the Cursor or Grok Build app, or Cursor's own logs",
       ["cursor"],
       [
-        ...apps("Cursor"),
+        ...apps(...CURSOR_APP_BUNDLES),
         ...(win ? [
           ...withDefaultWindowsProgramFilesRoots(programFilesRoots)
             .map((dir) => path.join(dir, "cursor", "Cursor.exe")),
@@ -294,7 +296,7 @@ export function harnessInstallSpecs(home, { env = process.env, platform = proces
         ...(linux ? [sys("usr", "share", "cursor", "cursor"), sys("opt", "cursor", "cursor"), sys("opt", "Cursor", "cursor")] : []),
         appLogs("Cursor"),
       ],
-      appImages(/^cursor.*\.appimage$/i),
+      appImages(cursorAppImagePattern()),
     ),
     // The installs vscode/install.mjs already knows, plus the shell command,
     // Windows per-user install folders, snap, and flatpak.
@@ -374,7 +376,7 @@ export function checkHarnessInstall(home, harnessId, options = {}) {
   ];
   const found = spec.commands.some((name) => findCommandIn(commandDirs, name, { env, platform }))
     || spec.paths.some(hasFootprint)
-    || spec.entries.some(({ dir, pattern }) => hasEntryMatching(dir, pattern));
+    || spec.entries.some(({ dir, pattern, file }) => hasEntryMatching(dir, pattern, { file }));
   // Windows installers may use a custom directory outside the known roots.
   if (!found && platform === "win32" && harnessId === HARNESS.COPILOT_APP) {
     return { state: "unknown", hint: spec.hint };

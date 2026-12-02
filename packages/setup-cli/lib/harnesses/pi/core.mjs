@@ -39,6 +39,7 @@ import {
 import { readGlobalConfig, setHarnessState } from "../../config/global-config.mjs";
 import { HARNESS } from "../../harness/id.mjs";
 import { piKnownFireworksModelIds } from "./pi-catalog.mjs";
+import { installPiExtension, removePiExtension } from "./nexus-extension.mjs";
 import { catalogWithAutomaticAuto, registerableModelIds } from "../../fireworks/models.mjs";
 import { getServerlessCatalogSnapshot } from "../../fireworks/serverless-catalog-cache.mjs";
 import { activeAccountResidency, fireworksInferenceUrl } from "../../fireworks/residency.mjs";
@@ -507,6 +508,9 @@ export async function enablePiFireworks({
     // FireRouter BYOK headers carry provider keys.
     modelsMode: Object.keys(byokHeaders).length ? 0o600 : undefined,
   });
+  // The served-model footer line. After the config writes, so the folder
+  // only exists while Nexus routes Pi.
+  await installPiExtension(settingsPath, { explain: true });
   return { model, apiKeyMode: piAuthKeyMode(key) };
 }
 
@@ -555,6 +559,8 @@ export async function enablePiAzure({
     throw new Error(MISSING_AZURE_API_KEY_MESSAGE);
   }
   const model = modelId || piAzureCurrentModelId(await readJsonFile(settingsPath)) || DEFAULT_AZURE_MODEL;
+  // Azure traffic doesn't go through Nexus Auto: drop the Fireworks extension.
+  await removePiExtension(settingsPath);
   await connectPi({
     settingsPath, authPath: authPath || piAuthPath("", "", settingsPath), modelsPath, dataDir, home,
   }, {
@@ -579,6 +585,10 @@ export async function enablePiAzure({
 }
 
 export async function disablePiFireworks({ settingsPath, authPath, modelsPath, dataDir, home = "" }) {
+  // The extension folder is Nexus's alone, so it goes whatever the config
+  // holds, and first: an `off` that stops after restoring the config would
+  // leave Pi unrouted, and `off` / `uninstall` would never come back for it.
+  await removePiExtension(settingsPath);
   const profile = await readPiProfile(home);
   const settings = await readJsonFile(settingsPath);
   const auth = await readJsonFile(authPath);

@@ -118,6 +118,16 @@ export const FIREWORKS_MODEL_SPECS = {
     pricing: { input: 4.50, cachedInput: 0.45, output: 22.50, tier: "fast" },
     capabilities: { contextWindow: 1_040_000, maxOutputTokens: 131_072, vision: true, toolCalling: true },
   },
+  "kimi-k3p1-pro": {
+    label: "Kimi K3.1 Pro",
+    pricing: { input: 2.00, cachedInput: 0.20, output: 10.00 },
+    capabilities: { contextWindow: 1_048_576, maxOutputTokens: 131_072, vision: true, toolCalling: true },
+  },
+  "kimi-k3p1-pro-ultrafast": {
+    label: "Kimi K3.1 Pro Ultra-fast",
+    pricing: { input: 5.00, cachedInput: 0.50, output: 25.00, tier: "ultrafast" },
+    capabilities: { contextWindow: 1_048_576, maxOutputTokens: 131_072, vision: true, toolCalling: true },
+  },
   "kimi-k2p7-code": {
     label: "Kimi K2.7 Code",
     pricing: { input: 0.95, cachedInput: 0.19, output: 4.00 },

@@ -6,8 +6,8 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { copyFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
+import { chmod, copyFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const OWNED_MARKER = ".nexus-owned";
@@ -62,14 +62,58 @@ function holdsOnlyStagedMarker(dir) {
   }
 }
 
+/** Whether `dir` itself is a symlink (dangling or not). */
+function isSymlink(dir) {
+  try {
+    return lstatSync(dir).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether {@link installOwnedDir} would write here: nothing there yet, an empty
- * folder, or one that is already Nexus's.
+ * folder, or one that is already Nexus's. Never a symlink: writes and the
+ * mode change would land wherever it points.
  * @param {string} dir
  * @param {(dir: string) => boolean} [recognize]
  */
 export function canInstallOwnedDir(dir, recognize) {
+  if (isSymlink(dir)) return false;
   return !existsSync(dir) || isNexusOwnedDir(dir, recognize) || isEmptyDir(dir) || holdsOnlyStagedMarker(dir);
+}
+
+/** Larger than any file Nexus ships in an owned folder. */
+export const MAX_OWNED_FILE_BYTES = 256 * 1024;
+
+/**
+ * `file`'s bytes when it is a regular file of at most `maxBytes`, else null.
+ * Opened once, non-blocking and without following a symlink, and checked on
+ * that handle, so a FIFO, device, link or huge file in an owned folder (which
+ * other tools can write) can't hang or flood `on`, `off` or an upgrade.
+ * @param {string} file
+ * @param {number} [maxBytes]
+ * @returns {Buffer | null}
+ */
+export function readSmallRegularFile(file, maxBytes = MAX_OWNED_FILE_BYTES) {
+  let fd = -1;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > maxBytes) return null;
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, length);
+      if (read === 0) break;
+      length += read;
+    }
+    return length > maxBytes ? null : buffer.subarray(0, length);
+  } catch {
+    return null;
+  } finally {
+    if (fd >= 0) closeSync(fd);
+  }
 }
 
 /** One line on stderr with NEXUS_DEBUG=1; silent otherwise. */
@@ -89,18 +133,27 @@ function debug(message, error) {
  * recognized (and removed) as Nexus's; an empty folder left by a stop before
  * the marker is safe to take over. Refuses a non-empty folder Nexus can't
  * identify. Best effort: returns false on any failure, never throws.
+ *
+ * `mode` (e.g. 0o700, for code the harness auto-loads) is set on the folders
+ * this creates and enforced on an existing one, before anything is written
+ * into it, so the process umask can't leave the files replaceable by others.
+ * A symlink at `dir` is refused, before and after the mkdir, so the mode
+ * change and the writes never land outside it.
  * @param {string} dir
  * @param {string} sourceDir
  * @param {(string | [string, string] | { name: string, contents: string })[]} files
- * @param {{ recognize?: (dir: string) => boolean }} [options]
+ * @param {{ recognize?: (dir: string) => boolean, mode?: number }} [options]
  */
-export async function installOwnedDir(dir, sourceDir, files, { recognize } = {}) {
+export async function installOwnedDir(dir, sourceDir, files, { recognize, mode } = {}) {
   try {
     if (!canInstallOwnedDir(dir, recognize)) {
       debug(`left ${dir} alone`, "it exists and was not installed by Nexus");
       return false;
     }
-    await mkdir(dir, { recursive: true });
+    await mkdir(dir, { recursive: true, ...(mode === undefined ? {} : { mode }) });
+    // Checked again after mkdir: a symlink put there since is never followed.
+    if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+    if (mode !== undefined) await chmod(dir, mode);
     await replaceOwnedFile(path.join(dir, OWNED_MARKER), MARKER_TEXT);
     await removeStaleTemps(dir);
     for (const file of files) {

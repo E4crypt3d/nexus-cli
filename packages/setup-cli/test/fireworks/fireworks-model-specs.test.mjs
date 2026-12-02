@@ -135,6 +135,22 @@ describe("fireworks-model-specs", () => {
     );
   });
 
+  it("prices Kimi K3.1 Pro and its Ultra-fast router before the catalog loads", () => {
+    setServerlessCatalogSnapshot(null);
+    const standard = lookupFireworksPricing("accounts/fireworks/models/kimi-k3p1-pro");
+    assert.deepEqual(
+      [standard?.input, standard?.cachedInput, standard?.output, standard?.tier],
+      [2.00, 0.20, 10.00, "standard"],
+    );
+    const ultrafast = lookupFireworksPricing("accounts/fireworks/routers/kimi-k3p1-pro-ultrafast");
+    assert.deepEqual(
+      [ultrafast?.input, ultrafast?.cachedInput, ultrafast?.output, ultrafast?.tier],
+      [5.00, 0.50, 25.00, "ultrafast"],
+    );
+    assert.equal(resolveFireworksModelLabel("kimi-k3p1-pro"), "Kimi K3.1 Pro");
+    assert.equal(resolveFireworksModelLabel("kimi-k3p1-pro-ultrafast"), "Kimi K3.1 Pro Ultra-fast");
+  });
+
   it("resolves kimi-latest through the catalog router base model", () => {
     setServerlessCatalogSnapshot({
       entries: [{

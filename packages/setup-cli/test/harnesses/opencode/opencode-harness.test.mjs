@@ -15,6 +15,7 @@ import {
   shouldSnapshotOpencodeConfig,
 } from "../../../lib/harnesses/opencode/core.mjs";
 import { opencodeV2ProviderEntry } from "../../../lib/harnesses/opencode/providers-v2.mjs";
+import opencode from "../../../lib/harnesses/opencode/index.mjs";
 import { readJsonIfExists } from "../../../lib/io/json.mjs";
 import { writeGlobalConfig } from "../../../lib/config/global-config.mjs";
 import { buildServerlessCatalogSnapshot } from "../../../lib/fireworks/models.mjs";
@@ -27,7 +28,7 @@ import {
   GLM_FAST_LATEST,
   mockServerlessModelRows,
 } from "../../helpers.mjs";
-import { harnessTestArgs, isolatedChildHome, seedOnCommandCatalog } from "../../helpers.mjs";
+import { harnessTestArgs, isolatedChildHome, seedOnCommandCatalog, withTempHome } from "../../helpers.mjs";
 
 const CLI = path.join(import.meta.dirname, "..", "..", "..", "bin", "nexus.mjs");
 
@@ -73,6 +74,32 @@ function seedServerlessCatalogRows(home, rows) {
 }
 
 describe("opencode harness integration", () => {
+  it("does not adopt a native Fireworks key when Nexus is not signed in", async () => {
+    await withTempHome("opencode-native-key-", async (home) => {
+      const configPath = opencodeConfigPath(home);
+      await mkdir(path.dirname(configPath), { recursive: true });
+      const initial = JSON.stringify({
+        model: "fireworks-ai/auto",
+        provider: { "fireworks-ai": { options: { apiKey: "fw_example_native_key" } } },
+      });
+      await writeFile(configPath, initial);
+      assert.equal(await opencode.resolveKey({ home }), "");
+      const on = await runFireconnect(["opencode", "on"], { HOME: home });
+      assert.notEqual(on.code, 0, on.stdout);
+      assert.equal(await readFile(configPath, "utf8"), initial);
+    });
+  });
+  it("does not import BYOK headers from an unmanaged legacy Fireworks route", async () => {
+    await withTempHome("opencode-unmanaged-byok-", async (home) => {
+      const configPath = opencodeConfigPath(home);
+      await mkdir(path.dirname(configPath), { recursive: true });
+      await writeFile(configPath, JSON.stringify({
+        model: "fireworks/auto",
+        provider: { fireworks: { options: { headers: { "x-openai-api-key": "synthetic-user-key" } } } },
+      }));
+      assert.deepEqual(await opencode.readByokEnv({ home, main: {} }), {});
+    });
+  });
   it("on/off round-trip restores opencode.json", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "fc-opencode-"));
     const configDir = path.join(home, ".config/opencode");
@@ -117,7 +144,7 @@ describe("opencode harness integration", () => {
     const configPath = opencodeConfigPath(home);
     await mkdir(path.dirname(configPath), { recursive: true });
     const original = `${JSON.stringify({
-      model: "fireworks-ai/accounts/fireworks/routers/glm-fast-latest",
+      model: "openai/gpt-4",
       provider: {
         [OPENCODE_FIREWORKS_PROVIDER_ID]: {
           options: {
@@ -132,10 +159,10 @@ describe("opencode harness integration", () => {
     })}\n`;
     await writeFile(configPath, original);
 
-    const first = await (await runFireconnect(["login", "--api-key", "fw_test_key_12345"], { HOME: home, FIREWORKS_API_KEY: "" }), await runFireconnect(["opencode", "on"], { HOME: home, FIREWORKS_API_KEY: "" }));
+    const first = await (await runFireconnect(["login", "--api-key", "fw_test_key_12345"], { HOME: home, FIREWORKS_API_KEY: "" }), await runFireconnect(["opencode", "on", "--model", "glm-fast-latest"], { HOME: home, FIREWORKS_API_KEY: "" }));
     assert.equal(first.code, 0, first.stderr);
     let config = JSON.parse(await readFile(configPath, "utf8"));
-    assert.equal(config.model, "fireworks-ai/glm-fast-latest");
+    assert.equal(config.model, "nexus-fireworks/glm-fast-latest");
     assert.ok(config.provider[OPENCODE_FIREWORKS_PROVIDER_ID].models["glm-fast-latest"]);
     assert.equal(
       config.provider[OPENCODE_FIREWORKS_PROVIDER_ID]
@@ -165,7 +192,7 @@ describe("opencode harness integration", () => {
     );
     assert.equal(repeat.code, 0, repeat.stderr);
     config = JSON.parse(await readFile(configPath, "utf8"));
-    assert.equal(config.model, "fireworks-ai/glm-fast-latest");
+    assert.equal(config.model, "nexus-fireworks/glm-fast-latest");
     headers = config.provider[OPENCODE_FIREWORKS_PROVIDER_ID].options.headers;
     assert.equal(headers["X-User-Trace"], "keep");
     assert.equal(headers["X-User-After-On"], "also-keep");
@@ -705,9 +732,9 @@ describe("opencode harness integration", () => {
 // snapshot is taken.
 describe("shouldSnapshotOpencodeConfig across routing cases", () => {
   const nexusHeaders = { "X-Title": "OpenCode", "HTTP-Referer": FIRECONNECT_REFERER };
-  const fireworks = (headers) => ({
-    model: `${OPENCODE_FIREWORKS_PROVIDER_ID}/auto`,
-    provider: { [OPENCODE_FIREWORKS_PROVIDER_ID]: { options: { apiKey: OPENCODE_API_KEY_ENV_REF, headers } } },
+  const fireworks = (headers, id = "fireworks-ai") => ({
+    model: `${id}/auto`,
+    provider: { [id]: { options: { apiKey: OPENCODE_API_KEY_ENV_REF, headers } } },
   });
   const legacy = {
     model: "fireworks/accounts/fireworks/models/example-model",
@@ -725,12 +752,13 @@ describe("shouldSnapshotOpencodeConfig across routing cases", () => {
       // ⟨.fireworks, attributed, mirrored⟩ with no Nexus state: owned, not snapshotted
       [fireworks(nexusHeaders), false],
       [legacy, false],
+      [fireworks(undefined, OPENCODE_FIREWORKS_PROVIDER_ID), false],
       // ⟨.fireworks, not attributed, mirrored⟩: the user's own provider, snapshotted
       [fireworks(undefined), true],
       [fireworks({ "X-Title": "example-client" }), true],
       // ⟨.fireworks, attributed, not mirrored⟩: edited v2 entry, snapshotted
-      [withV2(fireworks(nexusHeaders), OPENCODE_FIREWORKS_PROVIDER_ID, {
-        ...opencodeV2ProviderEntry(fireworks(nexusHeaders).provider[OPENCODE_FIREWORKS_PROVIDER_ID]),
+      [withV2(fireworks(nexusHeaders), "fireworks-ai", {
+        ...opencodeV2ProviderEntry(fireworks(nexusHeaders).provider["fireworks-ai"]),
         models: { mine: { name: "Mine" } },
       }), true],
       // ⟨.azure, _, mirrored⟩: Nexus-only id, owned
