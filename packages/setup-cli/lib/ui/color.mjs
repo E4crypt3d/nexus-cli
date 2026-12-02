@@ -55,8 +55,3 @@ export function truecolorSupported(env = process.env) {
   }
   return env.TERM_PROGRAM !== "Apple_Terminal";
 }
-
-/** @deprecated Use {@link colorsEnabled} — alias kept for theme/banner callers. */
-export function isColorEnabled(stream = process.stdout) {
-  return colorsEnabled(stream);
-}

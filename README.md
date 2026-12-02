@@ -304,9 +304,11 @@ Codex offers them), then the Fireworks catalog. A re-run keeps the model you're 
 
 ## OpenCode
 
-Adds a `provider.fireworks-ai` block to `~/.config/opencode/opencode.json`, sets the default
-model, and registers the preferred catalog for `/model` (skipping models OpenCode already
-lists from models.dev, so nothing shows twice). Your key is saved in the file (owner-only).
+Adds a `provider.nexus-fireworks` block to `~/.config/opencode/opencode.json`, sets the default
+model, and registers the preferred catalog for `/model`. Your key is saved in the file
+(owner-only), separate from any Fireworks account you connected directly in OpenCode.
+If you already use Nexus with OpenCode, `nexus update` moves your Nexus routing to the separate
+provider without changing your OpenCode Fireworks sign-ins.
 OpenCode v2's `providers` map is written too when present. Offline, it falls back to the
 active model. `--config-path <path>` for a config elsewhere.
 The sidebar plugin goes in `plugins/fireworks-nexus/` next to that config (including with `--config-path`); only OpenCode 2.x loads it.

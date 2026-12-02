@@ -566,11 +566,12 @@ export async function writeNativeAnthropicSettings(home) {
   return writeClaudeSettings(home, SK_ANT_KEY, { fireworks: false });
 }
 
+/** Write a legacy Nexus-owned OpenCode config, marked by its attribution header. */
 export async function writeOpencodeConfig(home, apiKey) {
   const configPath = path.join(home, OPENCODE_CONFIG_RELATIVE_PATH);
   await writeJson(configPath, {
     provider: {
-      "fireworks-ai": { options: { apiKey } },
+      "fireworks-ai": { options: { apiKey, headers: { "HTTP-Referer": FIRECONNECT_REFERER } } },
     },
     model: `fireworks-ai/accounts/fireworks/routers/${GLM_LATEST}`,
   });

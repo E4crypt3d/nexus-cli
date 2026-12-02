@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { chmod, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { OWNED_MARKER, installOwnedDir, isNexusOwnedDir, removeOwnedDir } from "../../lib/harness/owned-asset-dir.mjs";
+import { OWNED_MARKER, canInstallOwnedDir, installOwnedDir, isNexusOwnedDir, removeOwnedDir } from "../../lib/harness/owned-asset-dir.mjs";
 import { withTempHome } from "../helpers.mjs";
 
 describe("Nexus-owned asset folders", () => {
@@ -81,6 +81,29 @@ describe("Nexus-owned asset folders", () => {
         else process.env.NEXUS_DEBUG = previous;
       }
       assert.match(writes.join(""), /left .* alone/);
+    });
+  });
+
+  it("refuses a symlink at the folder's path: no mode change or writes through it", { skip: process.platform === "win32" }, async () => {
+    await withTempHome("owned-dir-symlink", async (home) => {
+      const source = path.join(home, "src");
+      await mkdir(source, { recursive: true });
+      await writeFile(path.join(source, "a.txt"), "ours");
+      const target = path.join(home, "shared");
+      await mkdir(target, { recursive: true });
+      await chmod(target, 0o755);
+      await mkdir(path.join(home, "plugins"), { recursive: true });
+      const dir = path.join(home, "plugins", "fireworks-nexus");
+
+      for (const [label, link] of [["to an empty folder", target], ["dangling", path.join(home, "missing")]]) {
+        await symlink(link, dir);
+        assert.equal(canInstallOwnedDir(dir), false, label);
+        assert.equal(await installOwnedDir(dir, source, ["a.txt"], { mode: 0o700 }), false, label);
+        assert.equal(lstatSync(dir).isSymbolicLink(), true, label);
+        await unlink(dir);
+      }
+      assert.deepEqual(readdirSync(target), []);
+      assert.equal(lstatSync(target).mode & 0o777, 0o755);
     });
   });
 });

@@ -1,6 +1,6 @@
 import process, { stdout } from "node:process";
 
-import { accent } from "./interactive.mjs";
+import { accent } from "./style.mjs";
 
 const OSC8_OPEN = (url) => `\u001b]8;;${url}\u001b\\`;
 const OSC8_CLOSE = "\u001b]8;;\u001b\\";

@@ -351,7 +351,8 @@ export async function engineAzureOn(profile, ctx, azureConfig) {
   await reconcileShellEnvHook(ctx.home);
 
   printAzureConnected({
-    id: profile.label,
+    // An adapter may name the app it actually wrote (Cursor vs Grok Build).
+    id: result?.appLabel || profile.label,
     result,
   });
   profile.azure.restart(result);

@@ -1,8 +1,8 @@
 /** Banner-only theme (ansis). Command output uses style.mjs + palette.mjs. */
 import { Ansis } from "ansis";
 
-import { isColorEnabled, terminalTheme, truecolorSupported } from "./color.mjs";
-import { CLI_COLORS, LOGO_GRADIENT } from "./tokens.mjs";
+import { colorsEnabled, truecolorSupported } from "./color.mjs";
+import { LOGO_GRADIENT } from "./tokens.mjs";
 
 /**
  * Color at `position` (0 = left edge, 1 = right edge) along the logo gradient.
@@ -34,44 +34,27 @@ function ansisFor(env = process.env) {
  * @param {NodeJS.ProcessEnv} [env]
  */
 export function createTheme(stream = process.stdout, env = process.env) {
-  const color = isColorEnabled(stream);
+  const color = colorsEnabled(stream);
 
   if (!color) {
     const plain = (text) => text;
     return {
       color: false,
       muted: plain,
-      interactive: plain,
-      success: plain,
-      warn: plain,
-      error: plain,
-      heading: plain,
       logo: () => plain,
       symbols: {
-        success: "*",
-        warn: "!",
-        error: "x",
         info: ">",
       },
     };
   }
 
-  const cli = CLI_COLORS[terminalTheme(env)];
   const ansi = ansisFor(env);
   return {
     color: true,
     muted: ansi.dim,
-    interactive: ansi.hex(cli.accent),
-    success: ansi.hex(cli.primary),
-    warn: ansi.yellow,
-    error: ansi.red,
-    heading: ansi.bold,
     /** @param {number} position 0..1 across the banner */
     logo: (position) => ansi.hex(logoGradientAt(position)),
     symbols: {
-      success: "\u2713",
-      warn: "!",
-      error: "\u2717",
       info: "\u2192",
     },
   };

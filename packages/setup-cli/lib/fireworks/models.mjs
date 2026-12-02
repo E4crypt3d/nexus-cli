@@ -134,6 +134,12 @@ class FireworksHttpError extends Error {
   }
 }
 
+/** Resolve the effective gateway origin (explicit override, env override, or default). */
+function resolveServerlessGatewayUrl(gatewayUrl = "") {
+  return (gatewayUrl?.trim() || process.env.NEXUS_GATEWAY_URL?.trim() || FIREWORKS_GATEWAY_URL)
+    .replace(/\/+$/, "");
+}
+
 /**
  * @param {string} path
  * @param {string} apiKey
@@ -146,8 +152,7 @@ async function fetchGatewayPage(path, apiKey, signal, gatewayUrl = "") {
   // Same dev/test override as verify-api-key.mjs — lets the mock gateway
   // serve the catalog in specs. Callers that pin to the official gateway pass
   // an explicit `gatewayUrl` so untrusted env overrides are ignored.
-  const resolvedGatewayUrl = (gatewayUrl?.trim() || process.env.NEXUS_GATEWAY_URL?.trim() || FIREWORKS_GATEWAY_URL)
-    .replace(/\/+$/, "");
+  const resolvedGatewayUrl = resolveServerlessGatewayUrl(gatewayUrl);
   // The serverless listing is read-only and occasionally returns a transient
   // 5xx ("Error listing serverless models" from the Fireworks API). Retry once
   // so a single blip doesn't force every harness `on` into offline mode.
@@ -700,6 +705,116 @@ function hasUsableCatalogCache(cache) {
   return Boolean(cache?.snapshot?.entries?.length);
 }
 
+function modelUseCases(model) {
+  const raw = model?.use_cases ?? model?.useCases;
+  return Array.isArray(raw) ? raw : null;
+}
+
+function hasCodingUseCase(model) {
+  const cases = modelUseCases(model);
+  return Boolean(cases?.some((entry) => String(entry).trim().toLowerCase() === SERVERLESS_CODING_USE_CASE));
+}
+
+const MAX_RETAINED_RETIRED_PRICES = 500;
+
+/**
+ * Copy pricing, router-base, and optional capability metadata from `source`
+ * into `target` for ids that `target` does not already have. Used both to fold
+ * non-coding serverless models into the metadata maps without widening the
+ * coding picker, and to keep last-known prices for retired models across
+ * refreshes.
+ * @param {ReturnType<typeof buildServerlessCatalogSnapshot>} target
+ * @param {ReturnType<typeof buildServerlessCatalogSnapshot> | null | undefined} source
+ * @param {{ excludeIds?: Set<string>, maxAdded?: number, includeCapabilities?: boolean }} [options]
+ */
+function mergeMissingPricing(
+  target,
+  source,
+  { excludeIds, maxAdded = Infinity, includeCapabilities = false } = {},
+) {
+  if (!source) {
+    return;
+  }
+  const isExcluded = (id) => Boolean(
+    excludeIds && (excludeIds.has(id) || excludeIds.has(shortIdFromResourceName(id))),
+  );
+  let added = 0;
+  if (source.pricingById instanceof Map) {
+    for (const [id, pricing] of source.pricingById) {
+      if (added >= maxAdded) {
+        break;
+      }
+      if (
+        !target.pricingById.has(id)
+        && !isExcluded(id)
+        && !canonicalAutoModelId(id)
+        && !canonicalAutoModelId(shortIdFromResourceName(id))
+      ) {
+        target.pricingById.set(id, pricing);
+        added += 1;
+      }
+    }
+  }
+  if (source.routerBaseModelById instanceof Map) {
+    let addedRouters = 0;
+    for (const [routerId, baseModelId] of source.routerBaseModelById) {
+      if (addedRouters >= maxAdded) {
+        break;
+      }
+      if (!target.routerBaseModelById.has(routerId) && !isExcluded(routerId)) {
+        target.routerBaseModelById.set(routerId, baseModelId);
+        addedRouters += 1;
+      }
+    }
+  }
+  if (includeCapabilities) {
+    for (const mapKey of ["contextLengthById", "supportsToolsById", "inputModalitiesById"]) {
+      const sourceMap = source[mapKey];
+      const targetMap = target[mapKey];
+      if (!(sourceMap instanceof Map) || !(targetMap instanceof Map)) {
+        continue;
+      }
+      for (const [id, value] of sourceMap) {
+        if (!targetMap.has(id) && !isExcluded(id)) {
+          targetMap.set(id, value);
+        }
+      }
+    }
+  }
+}
+
+function collectActiveSnapshotIds(snapshot, apiModels) {
+  const ids = new Set();
+  const add = (value) => {
+    const id = String(value ?? "").trim();
+    if (!id) {
+      return;
+    }
+    ids.add(id);
+    ids.add(shortIdFromResourceName(id));
+  };
+  for (const entry of snapshot?.entries ?? []) {
+    add(entry?.id);
+    add(entry?.shortId);
+  }
+  if (snapshot?.routerBaseModelById instanceof Map) {
+    for (const routerId of snapshot.routerBaseModelById.keys()) {
+      add(routerId);
+    }
+  }
+  for (const model of apiModels ?? []) {
+    add(model?.id);
+    add(model?.name);
+    add(model?.usage_identifier);
+    if (Array.isArray(model?.aliases)) {
+      for (const alias of model.aliases) {
+        add(alias);
+      }
+    }
+  }
+  return ids;
+}
+
 /**
  * @param {string} apiKey
  * @param {{ cacheAvailable?: boolean, gatewayUrl?: string }} [options] Whether a cached snapshot
@@ -719,7 +834,10 @@ export async function fetchServerlessCatalog(apiKey, { cacheAvailable, gatewayUr
   }
   // The plan this key already has cached, kept if the lookup gets no answer.
   const previous = readCatalogCache();
-  const previousPlan = previous?.keyFingerprint === catalogKeyFingerprint(apiKey)
+  const keyFingerprint = catalogKeyFingerprint(apiKey);
+  const resolvedGatewayUrl = resolveServerlessGatewayUrl(gatewayUrl);
+  const gatewayFingerprint = catalogKeyFingerprint(resolvedGatewayUrl);
+  const previousPlan = previous?.keyFingerprint === keyFingerprint
     ? { tier: previous.snapshot?.planTier ?? "", state: previous.snapshot?.planState ?? "" }
     : { tier: "", state: "" };
   const [models, plan] = await Promise.all([
@@ -729,7 +847,26 @@ export async function fetchServerlessCatalog(apiKey, { cacheAvailable, gatewayUr
       : Promise.resolve({ catalogTier: "", tier: "", state: "" }),
   ]);
   const autoOnly = planTierLimitsCatalogToAuto(plan ? plan.catalogTier : null);
-  const built = buildServerlessCatalogSnapshot(models);
+  const hasUseCaseTags = models.some((model) => modelUseCases(model) !== null);
+  const pickerModels = hasUseCaseTags
+    ? models.filter((model) => hasCodingUseCase(model) || Boolean(autoIdOfRouterRow(model)))
+    : models;
+  const built = buildServerlessCatalogSnapshot(pickerModels);
+  if (hasUseCaseTags) {
+    // Price and record capabilities for every published serverless model without widening the coding picker.
+    mergeMissingPricing(built, buildServerlessCatalogSnapshot(models), { includeCapabilities: true });
+  }
+  const latestCached = readCatalogCache();
+  const latestMatchesKeyAndGateway = Boolean(latestCached?.snapshot)
+    && Boolean(latestCached.keyFingerprint)
+    && latestCached.keyFingerprint === keyFingerprint
+    && Boolean(latestCached.gatewayFingerprint)
+    && latestCached.gatewayFingerprint === gatewayFingerprint;
+  if (!autoOnly && latestMatchesKeyAndGateway) {
+    // Keep last-known rates only for retired ids absent from the new live listing.
+    const excludeIds = collectActiveSnapshotIds(built, models);
+    mergeMissingPricing(built, latestCached.snapshot, { excludeIds, maxAdded: MAX_RETAINED_RETIRED_PRICES });
+  }
   if (autoOnly === null) {
     // A failed plan lookup must not cache the full catalog for a plan limited
     // to auto. Keep the cached catalog; without one, serve this fetch uncached
@@ -738,7 +875,7 @@ export async function fetchServerlessCatalog(apiKey, { cacheAvailable, gatewayUr
       throw new PlanLookupError();
     }
     setServerlessCatalogSnapshot(built);
-    return { catalog: built.entries, rawModels: models, routersUnavailable: false, updatedAt: null };
+    return { catalog: built.entries, rawModels: pickerModels, routersUnavailable: false, updatedAt: null };
   }
   // The plan tier rides along: usage pricing reads it (ultrafastPricedAtStandard).
   const snapshot = {
@@ -749,10 +886,10 @@ export async function fetchServerlessCatalog(apiKey, { cacheAvailable, gatewayUr
     planTier: (planNeeded ? plan ?? previousPlan : previousPlan).tier,
     planState: (planNeeded ? plan ?? previousPlan : previousPlan).state,
   };
-  const updatedAt = cacheServerlessCatalogSnapshot(snapshot, { apiKey });
+  const updatedAt = cacheServerlessCatalogSnapshot(snapshot, { apiKey, gatewayUrl: resolvedGatewayUrl });
   return {
     catalog: snapshot.entries,
-    rawModels: models,
+    rawModels: pickerModels,
     routersUnavailable: false,
     updatedAt,
   };
@@ -817,18 +954,25 @@ export function buildPickerCatalogFromApiModels(apiModels) {
 
 /**
  * @param {string} apiKey
- * @param {{ signal?: AbortSignal, gatewayUrl?: string }} [options] Deadline shared by every page.
+ * @param {{ signal?: AbortSignal, gatewayUrl?: string, useCases?: string }} [options] Deadline shared by every page.
  */
-export async function fetchServerlessCatalogRaw(apiKey, { signal, gatewayUrl = "" } = {}) {
+export async function fetchServerlessCatalogRaw(
+  apiKey,
+  { signal, gatewayUrl = "", useCases = "" } = {},
+) {
   const models = [];
   let pageToken = "";
 
   do {
-    const query = new URLSearchParams({ use_cases: SERVERLESS_CODING_USE_CASE });
+    const query = new URLSearchParams();
+    if (useCases) {
+      query.set("use_cases", useCases);
+    }
     if (pageToken) {
       query.set("pageToken", pageToken);
     }
-    const page = await fetchGatewayPage(`/v1/serverless/models?${query}`, apiKey, signal, gatewayUrl);
+    const suffix = query.size ? `?${query}` : "";
+    const page = await fetchGatewayPage(`/v1/serverless/models${suffix}`, apiKey, signal, gatewayUrl);
     models.push(...(page.data ?? []));
     pageToken = page.nextPageToken ?? page.next_page_token ?? "";
   } while (pageToken);

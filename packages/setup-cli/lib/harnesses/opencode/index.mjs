@@ -8,7 +8,6 @@ import { readJsonIfExists } from "../../io/json.mjs";
 import {
   OPENCODE_API_KEY_ENV_REF,
   OPENCODE_AZURE_PROVIDER_ID,
-  OPENCODE_FIREWORKS_PROVIDER_ID,
   disableOpencodeFireworks,
   effectiveOpencodeApiKey,
   enableOpencodeAzure,
@@ -16,8 +15,10 @@ import {
   hasNexusOpencodeProvider,
   opencodeBackupPath,
   opencodeCurrentModelId,
+  opencodeConfiguredFireworksProviderId,
   opencodeAuthKeyMode,
   opencodeProviderStatus,
+  opencodeWritableFireworksProviderId,
 } from "./core.mjs";
 import { byokEnvFromHeaders } from "../../firerouter/core.mjs";
 import {
@@ -37,14 +38,12 @@ import { finishEnvHarnessOn } from "../../harness/env-hook.mjs";
 import { HARNESS } from "../../harness/id.mjs";
 import { harnessStatusKeySource } from "../../keys/api-key.mjs";
 
-function opencodeStoredApiKeyRef(config) {
-  return config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID]?.options?.apiKey
-    ?? config.provider?.fireworks?.options?.apiKey
-    ?? "";
+function opencodeStoredApiKeyRef(config, id = opencodeConfiguredFireworksProviderId(config)) {
+  return config.provider?.[id]?.options?.apiKey ?? "";
 }
 
 function opencodeStoredByokHeaders(config) {
-  return config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID]?.options?.headers ?? {};
+  return config.provider?.[opencodeWritableFireworksProviderId(config)]?.options?.headers ?? {};
 }
 /**
  * Harness-local Fireworks key for OpenCode: the key stored in opencode.json
@@ -54,8 +53,13 @@ function opencodeStoredByokHeaders(config) {
 async function opencodeResolveKey(ctx) {
   const { configPath } = opencodePathsFor(ctx);
   const config = await readJsonIfExists(configPath);
-  const key = effectiveOpencodeApiKey(opencodeStoredApiKeyRef(config));
+  const key = effectiveOpencodeApiKey(opencodeStoredNexusApiKeyRef(config));
   return isFireworksKey(key) ? key.trim() : "";
+}
+
+function opencodeStoredNexusApiKeyRef(config) {
+  const id = opencodeWritableFireworksProviderId(config);
+  return id ? opencodeStoredApiKeyRef(config, id) : "";
 }
 
 function opencodeAzureStoredApiKeyRef(config) {
@@ -117,7 +121,7 @@ export default defineHarnessProfile({
   },
   getExistingHarnessKey: async (_ctx, paths) => {
     const config = await readJsonIfExists(paths.configPath);
-    return opencodeStoredApiKeyRef(config);
+    return opencodeStoredNexusApiKeyRef(config);
   },
   enable: async ({
     paths,
@@ -192,7 +196,7 @@ export default defineHarnessProfile({
     const config = await readJsonIfExists(configPath);
 
     const model = opencodeCurrentModelId(config);
-    const fireworksAi = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID] ?? null;
+    const fireworksAi = config.provider?.[opencodeConfiguredFireworksProviderId(config)] ?? null;
     const azure = config.provider?.[OPENCODE_AZURE_PROVIDER_ID] ?? null;
     const provider = opencodeProviderStatus(config);
     const storedRef = provider === "azure" ? opencodeAzureStoredApiKeyRef(config) : opencodeStoredApiKeyRef(config);

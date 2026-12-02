@@ -4,7 +4,6 @@ import { browserOpenCommand } from "../system/win-command.mjs";
 
 import { withSpinner as withSpinnerBase } from "./spinner.mjs";
 
-export { colorsEnabled as colorEnabled } from "./color.mjs";
 export { accent, bold, check } from "./style.mjs";
 export { hyperlinksEnabled, link } from "./links.mjs";
 

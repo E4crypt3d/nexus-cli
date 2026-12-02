@@ -26,12 +26,14 @@ export const HARNESSES = Object.freeze(Object.values(HARNESS));
 /**
  * Harness name aliases → canonical harness id. The ChatGPT app shares
  * ~/.codex/config.toml + the fireworks-model-catalog.json with the Codex CLI, so
- * `chatgpt` is not a separate harness — it routes to `codex`. Kept here, next to
- * the canonical harness names, so the parser and help text share one source of
- * truth.
+ * `chatgpt` is not a separate harness — it routes to `codex`. Likewise Grok
+ * Build is Cursor's new name and keeps Cursor's state.vscdb, so `grok` routes
+ * to `cursor`. Kept here, next to the canonical harness names, so the parser
+ * and help text share one source of truth.
  */
 export const HARNESS_ALIASES = Object.freeze({
   chatgpt: HARNESS.CODEX,
+  grok: HARNESS.CURSOR,
 });
 
 /**
@@ -46,7 +48,9 @@ export const HARNESS_COMMANDS = Object.freeze([
   { command: "chatgpt", name: "ChatGPT desktop app", featured: true },
   { command: "claude-desktop", name: "Claude Desktop (Limited)", featured: true },
   { command: "pi", name: "Pi" },
-  { command: "cursor", name: "Cursor IDE" },
+  // One row: `nexus grok` is an alias, but Cursor and Grok Build share one
+  // install footprint, so a second row couldn't report install state apart.
+  { command: "cursor", name: "Cursor IDE / Grok Build" },
   { command: "vscode", name: "VS Code Chat" },
   { command: "copilot-app", name: "GitHub Copilot desktop app" },
   { command: "copilot-cli", name: "GitHub Copilot CLI" },

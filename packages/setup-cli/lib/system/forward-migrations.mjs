@@ -16,12 +16,13 @@ import {
 } from "../harnesses/codex/upgrade-migrations.mjs";
 import {
   migrateOpencodeReasoningEffortOnUpgrade,
+  migrateOpencodeFireworksProviderOnUpgrade,
   migrateOpencodeFirerouterOnUpgrade,
   migrateOpencodePickerDuplicatesOnUpgrade,
   migrateOpencodePluginOnUpgrade,
   migrateOpencodeV2ProvidersOnUpgrade,
 } from "../harnesses/opencode/upgrade-migrations.mjs";
-import { refreshPiCatalogForHome } from "../harnesses/pi/upgrade-migrations.mjs";
+import { migratePiExtensionOnUpgrade, refreshPiCatalogForHome } from "../harnesses/pi/upgrade-migrations.mjs";
 import { migrateCopilotCliFirerouterOnUpgrade } from "../harnesses/copilot-cli/upgrade-migrations.mjs";
 import { migrateCopilotAppFirerouterOnUpgrade } from "../harnesses/copilot-app/upgrade-migrations.mjs";
 import { migrateCursorFirerouterOnUpgrade } from "../harnesses/cursor/upgrade-migrations.mjs";
@@ -64,7 +65,7 @@ import {
 const AUTO_CATALOG_MIGRATIONS = [
   [HARNESS.OPENCODE, "OpenCode", "re-run nexus opencode on"],
   [HARNESS.CODEX, "Codex", "re-run nexus codex on"],
-  [HARNESS.CURSOR, "Cursor", "quit Cursor, then re-run nexus update"],
+  [HARNESS.CURSOR, "Cursor", "quit Cursor or Grok Build, then re-run nexus update"],
   [HARNESS.VSCODE, "VS Code", "quit VS Code, then re-run nexus update"],
   [HARNESS.COPILOT_APP, "the Copilot app", "quit it, then re-run nexus update"],
   [HARNESS.COPILOT_CLI, "the Copilot CLI", "re-run nexus copilot-cli on"],
@@ -164,18 +165,15 @@ const HARNESS_FORWARD_MIGRATIONS = [
     failure: "Couldn't update OpenCode's v2 providers map. Re-run nexus opencode on.",
   },
   {
-    run: migrateOpencodePluginOnUpgrade,
-    success: "Updated the Nexus plugin in OpenCode (Ultra-fast banner and badge). Restart OpenCode to pick it up.",
-    failure: "Couldn't update the Nexus plugin in OpenCode. Re-run nexus opencode on.",
-  },
-  {
     run: migrateOpencodePickerDuplicatesOnUpgrade,
     success: "Removed duplicate Fireworks models from OpenCode's /models picker. Restart OpenCode to pick it up.",
     failure: "Couldn't remove duplicate Fireworks models from OpenCode's picker. Re-run nexus opencode on.",
   },
   {
     run: migrateOpencodeFirerouterOnUpgrade,
-    success: "FireRouter is now Nexus Auto: moved OpenCode to `auto`. Restart OpenCode to pick it up.",
+    success: ({ model, overrides }) => (model
+      ? `FireRouter is now Nexus Auto: moved OpenCode to \`auto\`${overrides ? ", along with its small model and agent models on FireRouter" : ""}. Restart OpenCode to pick it up.`
+      : "FireRouter is now Nexus Auto: moved OpenCode's small model and agent models on FireRouter to `auto`. Restart OpenCode to pick it up."),
     failure: "Couldn't move OpenCode from FireRouter to Nexus Auto. Re-run nexus opencode on.",
   },
   {
@@ -184,9 +182,29 @@ const HARNESS_FORWARD_MIGRATIONS = [
     failure: "Couldn't update effort settings for OpenCode's Fireworks models. Re-run nexus opencode on.",
   },
   {
+    run: migrateOpencodeFireworksProviderOnUpgrade,
+    success: ({ migrated, emptyCatalog, editedLegacy }) => [
+      migrated && ("Separated Nexus routing from native Fireworks sign-ins in OpenCode. Restart OpenCode to pick it up."
+        + (emptyCatalog ? " Re-run `nexus opencode on` to restore the full model list." : "")),
+      editedLegacy && "Left an OpenCode config with an edited v2 Fireworks provider unchanged. Re-run `nexus opencode on` to separate Nexus routing from native Fireworks sign-ins.",
+    ].filter(Boolean).join(" "),
+    failure: "Couldn't migrate every OpenCode config to the separate Nexus provider. Re-run nexus opencode on.",
+  },
+  {
+    run: migrateOpencodePluginOnUpgrade,
+    success: "Updated the Nexus plugin in OpenCode (Ultra-fast banner and badge). Restart OpenCode to pick it up.",
+    failure: "Couldn't update the Nexus plugin in OpenCode. Re-run nexus opencode on.",
+  },
+  {
     run: refreshPiCatalogForHome,
     success: "Updated Pi's Fireworks models: Nexus CLI now adds only the models Pi doesn't already know, so Pi's own settings apply to the rest. Restart Pi to pick it up.",
     failure: "Couldn't update Pi's Nexus CLI setup. Re-run nexus pi on.",
+  },
+  {
+    run: migratePiExtensionOnUpgrade,
+    // True for a first install and for a refresh alike.
+    success: "Pi's footer now shows the model Nexus Auto picked and any Ultra-fast boost. Restart Pi to pick it up.",
+    failure: "Couldn't add the Nexus extension to Pi. Re-run nexus pi on.",
   },
   {
     run: migrateClaudeModelPickerOnUpgrade,
@@ -217,9 +235,9 @@ const HARNESS_FORWARD_MIGRATIONS = [
   },
   {
     run: migrateCursorFirerouterOnUpgrade,
-    success: "FireRouter is now Nexus Auto: moved Cursor to `nexus/auto`. Quit and reopen Cursor to pick it up.",
-    failure: "Couldn't move Cursor from FireRouter to Nexus Auto. Quit Cursor, then re-run nexus update.",
-    skipped: "Didn't move Cursor from FireRouter to Nexus Auto while Cursor is open — the update continues; quit Cursor, then run `nexus cursor` to apply it.",
+    success: "FireRouter is now Nexus Auto: moved Cursor to `nexus/auto`. Quit and reopen Cursor (or Grok Build) to pick it up.",
+    failure: "Couldn't move Cursor from FireRouter to Nexus Auto. Quit Cursor or Grok Build, then re-run nexus update.",
+    skipped: "Didn't move Cursor from FireRouter to Nexus Auto while Cursor or Grok Build is open — the update continues; quit it, then run `nexus cursor` to apply it.",
   },
   {
     run: migrateDeepseekFirerouterOnUpgrade,
@@ -317,7 +335,9 @@ export function formatNexusAutoMoves(moves) {
 
 async function migrationNote({ run, success, failure, skipped }, home) {
   try {
-    return await run(home) ? success : "";
+    const result = await run(home);
+    if (!result) return "";
+    return typeof success === "function" ? success(result) : success;
   } catch (error) {
     if (skipped && isMigrationSkipped(error)) {
       return skipped;

@@ -21,7 +21,7 @@ export {
   yesNo,
 } from "./ui/style.mjs";
 
-export { colorsEnabled, isColorEnabled } from "./ui/color.mjs";
+export { colorsEnabled } from "./ui/color.mjs";
 export { ANSI, METER } from "./ui/palette.mjs";
 export { sanitize } from "./ui/sanitize.mjs";
 export { withSpinner };

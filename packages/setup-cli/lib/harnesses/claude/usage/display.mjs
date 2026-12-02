@@ -1,7 +1,8 @@
 import process, { stdin, stdout } from "node:process";
 import path from "node:path";
-import { colorEnabled, bold } from "../../../ui/term.mjs";
+import { colorsEnabled } from "../../../ui/color.mjs";
 import { ANSI, DATA } from "../../../ui/palette.mjs";
+import { bold } from "../../../ui/style.mjs";
 import {
   UNPRICED_TEXT,
   addUsage,
@@ -44,7 +45,7 @@ export function formatCostEstimateNote() {
 }
 
 function useColor(stream = stdout) {
-  return colorEnabled(stream);
+  return colorsEnabled(stream);
 }
 
 function paint(color, text, stream = stdout) {

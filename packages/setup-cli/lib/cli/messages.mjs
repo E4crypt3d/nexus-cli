@@ -9,7 +9,9 @@ function displayModel(model) {
   if (typeof model !== "string") {
     return "";
   }
-  const stripped = model.replace(/\[1m\]$/, "");
+  // Ids can come from a user's own config: drop control characters so one
+  // can't add lines or terminal escapes to the output.
+  const stripped = model.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").replace(/\[1m\]$/, "");
   // Keep the firerouter/... routing prefix for compound slugs; collapse others to last segment.
   if (isFirerouterModelPattern(stripped) && !isFirerouterModel(stripped)) {
     return stripped.replace(/^accounts\/fireworks\/(?:models|routers)\//i, "");

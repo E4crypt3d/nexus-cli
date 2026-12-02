@@ -115,14 +115,14 @@ describe("syncBakedKeysAfterStore", () => {
     });
   });
 
-  it("re-bakes the gateway literal key for OpenCode (fireworks-ai) and Pi (auth.json)", async () => {
+  it("re-bakes the gateway literal key for OpenCode (nexus-fireworks) and Pi (auth.json)", async () => {
     await withTempHome("key-sync-gateway-", async (home) => {
       await enableHarnessesForSync(home, ["opencode", "pi"]);
       // Direct/firerouter gateway configs store the Fireworks key as a plaintext
       // literal, not a legacy header. A login must refresh those too.
       await writeJsonFile(opencodeConfigPath(home, ""), {
         provider: {
-          "fireworks-ai": {
+          "nexus-fireworks": {
             options: { baseURL: "https://api.fireworks.ai/inference/v1", apiKey: "fw_stale_gateway_00000000000000000" },
             models: { "fireworks-ai/accounts/fireworks/models/glm-4p6": { name: "glm" } },
           },
@@ -137,8 +137,8 @@ describe("syncBakedKeysAfterStore", () => {
       assert.equal(notes.filter((n) => /Pi|OpenCode/.test(n)).length, 2, notes.join("\n"));
 
       const opencode = await readJson(opencodeConfigPath(home, ""));
-      assert.equal(opencode.provider["fireworks-ai"].options.apiKey, NEW_KEY);
-      assert.equal(opencode.provider["fireworks-ai"].options.baseURL, "https://api.fireworks.ai/inference/v1");
+      assert.equal(opencode.provider["nexus-fireworks"].options.apiKey, NEW_KEY);
+      assert.equal(opencode.provider["nexus-fireworks"].options.baseURL, "https://api.fireworks.ai/inference/v1");
 
       const auth = await readJson(piAuthPath(home));
       assert.equal(auth.fireworks.key, NEW_KEY);
@@ -225,7 +225,7 @@ describe("syncBakedKeysAfterStore", () => {
     await withTempHome("key-sync-envref-", async (home) => {
       await enableHarnessesForSync(home, ["opencode", "pi"]);
       await writeJsonFile(opencodeConfigPath(home, ""), {
-        provider: { "fireworks-ai": { options: { apiKey: "{env:FIREWORKS_API_KEY}" }, models: {} } },
+        provider: { "nexus-fireworks": { options: { apiKey: "{env:FIREWORKS_API_KEY}" }, models: {} } },
       });
       await writeJsonFile(piAuthPath(home), {
         fireworks: { type: "api_key", key: "$FIREWORKS_API_KEY", managedBy: "fireconnect" },
@@ -234,7 +234,7 @@ describe("syncBakedKeysAfterStore", () => {
       const notes = await syncBakedKeysAfterStore(home, NEW_KEY);
       assert.equal(notes.filter((n) => /Pi|OpenCode/.test(n)).length, 2, notes.join("\n"));
       assert.equal(
-        (await readJson(opencodeConfigPath(home, ""))).provider["fireworks-ai"].options.apiKey,
+        (await readJson(opencodeConfigPath(home, ""))).provider["nexus-fireworks"].options.apiKey,
         NEW_KEY,
       );
       assert.equal((await readJson(piAuthPath(home))).fireworks.key, NEW_KEY);

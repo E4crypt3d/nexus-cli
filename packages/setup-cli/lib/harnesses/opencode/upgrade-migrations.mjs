@@ -3,16 +3,23 @@ import path from "node:path";
 
 import { isHarnessEnabled, readGlobalConfig } from "../../config/global-config.mjs";
 import { dropRetiredModelId, fullFireworksResourceId, isRetiredModelId } from "../../fireworks/model-id.mjs";
+import { catalogWithAutomaticAuto, registerableModelIds } from "../../fireworks/models.mjs";
 import { refreshModelsDevFireworksRegistry } from "../../fireworks/models-dev-registry.mjs";
+import { getServerlessCatalogSnapshot } from "../../fireworks/serverless-catalog-cache.mjs";
 import { HARNESS } from "../../harness/id.mjs";
 import {
   OPENCODE_FIREWORKS_PROVIDER_ID,
-  OPENCODE_MANAGED_PROVIDER_IDS,
+  OPENCODE_AZURE_PROVIDER_ID,
+  hasEditedLegacyOpencodeRoute,
+  migrateOpencodeFireworksProvider,
   opencodeConfigPath,
   opencodeProviderStatus,
   opencodeCurrentModelId,
+  opencodeConfiguredFireworksProviderId,
+  opencodeFireworksModelProviderId,
+  opencodeWritableFireworksProviderId,
   opencodeProviderModelKey,
-  readRawIfExists,
+  retireOpencodeModelOverrides,
   withAuthoredOpencodeReasoningEffort,
   withOpencodeReasoningEffort,
   withoutModelsDevDuplicates,
@@ -33,12 +40,52 @@ async function readRoutedOpencodeConfig(home, statuses) {
     return null;
   }
   const configPath = opencodeConfigPath(home);
-  const snapshot = await readRawIfExists(configPath);
-  if (!snapshot.existed || !snapshot.raw.trim()) {
-    return null;
+  const config = await readOpencodeUpgradeConfig(configPath);
+  return config && statuses.includes(opencodeProviderStatus(config)) ? { configPath, config } : null;
+}
+
+async function readOpencodeUpgradeConfig(configPath) {
+  const raw = await readConfigFile(configPath).catch((error) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return "";
+    throw error;
+  });
+  return raw.trim() ? JSON.parse(raw) : null;
+}
+
+async function opencodeUpgradeConfigPaths(home) {
+  const entry = (await readGlobalConfig(home)).harnesses[HARNESS.OPENCODE];
+  return [...new Set([
+    ...(entry?.enabled ? [opencodeConfigPath(home)] : []),
+    ...(entry?.customPaths ?? []).map((overrides) => overrides.configPath).filter(Boolean),
+  ])];
+}
+
+export async function migrateOpencodeFireworksProviderOnUpgrade(home) {
+  if (!home) return false;
+  const candidates = await opencodeUpgradeConfigPaths(home);
+  if (!candidates.length) return false;
+  const catalog = getServerlessCatalogSnapshot()?.entries ?? [];
+  const catalogModelIds = registerableModelIds(catalogWithAutomaticAuto(catalog));
+  let migrated = false;
+  let editedLegacy = false;
+  let failed = false;
+  for (const configPath of candidates) {
+    try {
+      const config = await readOpencodeUpgradeConfig(configPath);
+      if (config && hasEditedLegacyOpencodeRoute(config)) {
+        editedLegacy = true;
+        continue;
+      }
+      const next = config && migrateOpencodeFireworksProvider(config, catalogModelIds);
+      if (!next) continue;
+      await writeOpencodeConfig(configPath, next, { mode: 0o600, providerIds: [OPENCODE_FIREWORKS_PROVIDER_ID] });
+      migrated = true;
+    } catch {
+      failed = true;
+    }
   }
-  const config = JSON.parse(snapshot.raw);
-  return statuses.includes(opencodeProviderStatus(config)) ? { configPath, config } : null;
+  if (failed) throw new Error("Could not migrate every OpenCode config");
+  return (migrated || editedLegacy) && { migrated, emptyCatalog: catalog.length === 0, editedLegacy };
 }
 
 /**
@@ -53,11 +100,13 @@ export async function migrateOpencodeV2ProvidersOnUpgrade(home) {
   if (!routed) {
     return false;
   }
-  const mirrored = mirrorOpencodeV2Providers(routed.config, OPENCODE_MANAGED_PROVIDER_IDS);
+  const id = opencodeConfiguredFireworksProviderId(routed.config) ?? OPENCODE_AZURE_PROVIDER_ID;
+  if (id !== OPENCODE_FIREWORKS_PROVIDER_ID && id !== OPENCODE_AZURE_PROVIDER_ID) return false;
+  const mirrored = mirrorOpencodeV2Providers(routed.config, [id]);
   if (JSON.stringify(mirrored) === JSON.stringify(routed.config)) {
     return false;
   }
-  await writeOpencodeConfig(routed.configPath, routed.config);
+  await writeOpencodeConfig(routed.configPath, mirrored);
   return true;
 }
 
@@ -74,16 +123,12 @@ export async function migrateOpencodeFirerouterOnUpgrade(home) {
     return false;
   }
   const { config, configPath } = routed;
-  const prefix = `${OPENCODE_FIREWORKS_PROVIDER_ID}/`;
-  // Re-`on` also recognizes the older `fireworks/` prefix, so a stored
-  // selection may carry either spelling; both rewrite to the canonical one.
-  const ref = typeof config.model === "string" && config.model.startsWith(prefix)
-    ? config.model.slice(prefix.length)
-    : typeof config.model === "string" && config.model.startsWith("fireworks/")
-      ? config.model.slice("fireworks/".length)
-      : "";
+  const id = opencodeWritableFireworksProviderId(config);
+  if (!id) return false;
+  const prefix = `${id}/`;
+  const ref = config.model.slice(opencodeFireworksModelProviderId(config).length + 1);
   const migrated = dropRetiredModelId(ref);
-  const provider = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID];
+  const provider = config.provider[id];
   const models = provider?.models && typeof provider.models === "object" && !Array.isArray(provider.models)
     ? provider.models
     : {};
@@ -92,22 +137,25 @@ export async function migrateOpencodeFirerouterOnUpgrade(home) {
   );
   const modelChanged = Boolean(ref) && migrated !== ref;
   const rowsChanged = Object.keys(keptModels).length !== Object.keys(models).length;
-  if (!modelChanged && !rowsChanged) {
+  // small_model and agent, mode and command overrides on a retired router
+  // move to `auto` with the top-level model.
+  const overrides = retireOpencodeModelOverrides(config, id);
+  if (!modelChanged && !rowsChanged && overrides === config) {
     return false;
   }
   // Provider-key headers stay: Nexus Auto reads them now.
   await writeOpencodeConfig(configPath, {
-    ...config,
+    ...overrides,
     ...(modelChanged ? { model: `${prefix}${migrated}` } : {}),
     provider: {
       ...config.provider,
-      [OPENCODE_FIREWORKS_PROVIDER_ID]: {
+      [id]: {
         ...provider,
         models: keptModels,
       },
     },
-  });
-  return true;
+  }, { providerIds: [id] });
+  return { model: modelChanged || rowsChanged, overrides: overrides !== config };
 }
 
 /**
@@ -122,7 +170,8 @@ export async function migrateOpencodeFirerouterOnUpgrade(home) {
  */
 export async function migrateOpencodeReasoningEffortOnUpgrade(home) {
   const routed = await readRoutedOpencodeConfig(home, ["fireworks"]);
-  const provider = routed?.config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID];
+  const id = routed && opencodeWritableFireworksProviderId(routed.config);
+  const provider = routed?.config.provider?.[id];
   const models = provider?.models;
   if (!models || typeof models !== "object" || Array.isArray(models)) {
     return false;
@@ -130,7 +179,8 @@ export async function migrateOpencodeReasoningEffortOnUpgrade(home) {
   const next = Object.fromEntries(Object.entries(models)
     .map(([id, entry]) => [id, withOpencodeReasoningEffort(id, entry, provider.npm)]));
   const selected = routed ? opencodeCurrentModelId(routed.config) : null;
-  const selectedKey = selected ? opencodeProviderModelKey(selected) : "";
+  const selectedRef = routed.config.model.slice(opencodeFireworksModelProviderId(routed.config).length + 1);
+  const selectedKey = next[selectedRef] ? selectedRef : selected ? opencodeProviderModelKey(selected) : "";
   if (selectedKey && next[selectedKey]) {
     next[selectedKey] = withAuthoredOpencodeReasoningEffort(selectedKey, next[selectedKey], provider.npm);
   }
@@ -140,8 +190,8 @@ export async function migrateOpencodeReasoningEffortOnUpgrade(home) {
   const { config, configPath } = routed;
   await writeOpencodeConfig(configPath, {
     ...config,
-    provider: { ...config.provider, [OPENCODE_FIREWORKS_PROVIDER_ID]: { ...provider, models: next } },
-  });
+    provider: { ...config.provider, [id]: { ...provider, models: next } },
+  }, { providerIds: [id] });
   return true;
 }
 
@@ -155,7 +205,9 @@ export async function migrateOpencodeReasoningEffortOnUpgrade(home) {
  */
 export async function migrateOpencodePickerDuplicatesOnUpgrade(home) {
   const routed = await readRoutedOpencodeConfig(home, ["fireworks"]);
-  const provider = routed?.config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID];
+  const id = routed && opencodeWritableFireworksProviderId(routed.config);
+  if (!id || id === OPENCODE_FIREWORKS_PROVIDER_ID) return false;
+  const provider = routed.config.provider[id];
   const current = provider?.models;
   if (!current || typeof current !== "object" || Array.isArray(current)) {
     return false;
@@ -169,22 +221,16 @@ export async function migrateOpencodePickerDuplicatesOnUpgrade(home) {
     return false;
   }
   const { config, configPath } = routed;
-  const prefix = `${OPENCODE_FIREWORKS_PROVIDER_ID}/`;
-  // Re-`on` also recognizes the older `fireworks/` prefix, so a stored
-  // selection may carry either spelling; both rewrite to the canonical one.
-  const ref = typeof config.model === "string" && config.model.startsWith(prefix)
-    ? config.model.slice(prefix.length)
-    : typeof config.model === "string" && config.model.startsWith("fireworks/")
-      ? config.model.slice("fireworks/".length)
-      : "";
+  const prefix = `${id}/`;
+  const ref = config.model.slice(opencodeFireworksModelProviderId(config).length + 1);
   const model = Object.hasOwn(current, ref) && !Object.hasOwn(models, ref)
     ? `${prefix}${fullFireworksResourceId(ref)}`
     : config.model;
   await writeOpencodeConfig(configPath, {
     ...config,
     model,
-    provider: { ...config.provider, [OPENCODE_FIREWORKS_PROVIDER_ID]: { ...provider, models } },
-  });
+    provider: { ...config.provider, [id]: { ...provider, models } },
+  }, { providerIds: [id] });
   return true;
 }
 
@@ -201,13 +247,7 @@ export async function migrateOpencodePluginOnUpgrade(home) {
   if (!home) {
     return false;
   }
-  const recorded = ((await readGlobalConfig(home)).harnesses[HARNESS.OPENCODE]?.customPaths ?? [])
-    .map((overrides) => overrides?.configPath)
-    .filter((value) => typeof value === "string" && value);
-  const candidates = [
-    ...(await isHarnessEnabled(home, HARNESS.OPENCODE) ? [opencodeConfigPath(home)] : []),
-    ...recorded,
-  ];
+  const candidates = await opencodeUpgradeConfigPaths(home);
   let refreshed = false;
   const unreadable = [];
   const seen = new Set();
@@ -237,13 +277,13 @@ export async function migrateOpencodePluginOnUpgrade(home) {
       continue;
     }
     if (!raw.trim()) continue;
-    let status = "";
+    let config;
     try {
-      status = opencodeProviderStatus(JSON.parse(raw));
+      config = JSON.parse(raw);
     } catch {
       continue; // bad JSON is the user's to fix; the others still refresh
     }
-    if (status !== "fireworks") continue;
+    if (!config || !opencodeWritableFireworksProviderId(config)) continue;
     if (await refreshOpencodePluginIfStale(configPath)) refreshed = true;
   }
   // After the others refreshed: the upgrade's failure note asks for `on`.

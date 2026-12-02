@@ -6,10 +6,18 @@ import { after, before, describe, it } from "node:test";
 
 import { writeGlobalConfig } from "../../lib/config/global-config.mjs";
 import { FIREWORKS_BASE_URL } from "../../lib/fireworks/model-id.mjs";
+import { buildServerlessCatalogSnapshot } from "../../lib/fireworks/models.mjs";
 import { readJsonIfExists, writeJson } from "../../lib/io/json.mjs";
 import { userSettingsPath } from "../../lib/harnesses/claude/core.mjs";
 import { codexCatalogPath, codexConfigPath } from "../../lib/harnesses/codex/core.mjs";
-import { opencodeConfigPath } from "../../lib/harnesses/opencode/core.mjs";
+import {
+  disableOpencodeFireworks,
+  opencodeBackupPath,
+  opencodeConfigPath,
+  opencodeDataDir,
+} from "../../lib/harnesses/opencode/core.mjs";
+import { installOpencodePlugin, opencodePluginDir } from "../../lib/harnesses/opencode/nexus-plugin.mjs";
+import { opencodeV2ProviderEntry } from "../../lib/harnesses/opencode/providers-v2.mjs";
 import { piModelsPath, piSettingsPath } from "../../lib/harnesses/pi/core.mjs";
 import { chatLanguageModelsPath } from "../../lib/harnesses/vscode/core.mjs";
 import { copilotCliPathsFor } from "../../lib/harness/context.mjs";
@@ -240,9 +248,9 @@ describe("runHarnessForwardMigrations", () => {
       await writeFile(
         configPath,
         `${JSON.stringify({
-          model: "fireworks-ai/glm-latest",
+          model: "nexus-fireworks/glm-latest",
           provider: {
-            "fireworks-ai": {
+            "nexus-fireworks": {
               options: { apiKey: "fw_test_key_12345" },
               models: { "glm-latest": { name: "GLM Latest" } },
             },
@@ -279,12 +287,73 @@ describe("runHarnessForwardMigrations", () => {
         notes.join("\n"),
       );
       const opencode = JSON.parse(await readFile(configPath, "utf8"));
-      assert.equal(opencode.provider["fireworks-ai"].models["glm-latest"].reasoning, true);
-      assert.ok(opencode.provider["fireworks-ai"].models.auto);
+      assert.equal(opencode.provider["nexus-fireworks"].models["glm-latest"].reasoning, true);
+      assert.ok(opencode.provider["nexus-fireworks"].models.auto);
       // The Pi upgrade step rewrites its fireworks provider, which includes auto.
       assert.ok(notes.some((n) => /^Updated Pi.s Fireworks models/.test(n)), notes.join("\n"));
       const piModels = JSON.parse(await readFile(piModelsPath(home), "utf8"));
       assert.deepEqual(piModels.providers.fireworks.models.map((m) => m.id), ["auto"]);
+    });
+  });
+
+  it("moves OpenCode small_model and agent overrides off FireRouter on upgrade", async () => {
+    await withTempHome("forward-migrate-opencode-firerouter-overrides-", async (home) => {
+      await writeGlobalConfig(home, {
+        harnesses: { opencode: { enabled: true, provider: "fireworks" } },
+      });
+      const configPath = opencodeConfigPath(home);
+      await mkdir(path.dirname(configPath), { recursive: true });
+      await writeFile(
+        configPath,
+        `${JSON.stringify({
+          model: "nexus-fireworks/firerouter",
+          small_model: "nexus-fireworks/firerouter/opus",
+          agent: { build: { model: "nexus-fireworks/firerouter" }, plan: { model: "nexus-fireworks/kimi-latest" } },
+          provider: {
+            "nexus-fireworks": {
+              options: { apiKey: "fw_test_key_12345" },
+              models: { firerouter: { name: "FireRouter" }, auto: { name: "Auto" }, "kimi-latest": { name: "Kimi" } },
+            },
+          },
+        })}\n`,
+      );
+
+      await runHarnessForwardMigrations(home);
+      const migrated = JSON.parse(await readFile(configPath, "utf8"));
+      assert.equal(migrated.model, "nexus-fireworks/auto");
+      assert.equal(migrated.small_model, "nexus-fireworks/auto");
+      assert.deepEqual(migrated.agent, {
+        build: { model: "nexus-fireworks/auto" },
+        plan: { model: "nexus-fireworks/kimi-latest" },
+      });
+    });
+  });
+
+  it("moves an OpenCode override off FireRouter on upgrade when nothing else changes", async () => {
+    await withTempHome("forward-migrate-opencode-firerouter-override-only-", async (home) => {
+      await writeGlobalConfig(home, {
+        harnesses: { opencode: { enabled: true, provider: "fireworks" } },
+      });
+      const configPath = opencodeConfigPath(home);
+      await mkdir(path.dirname(configPath), { recursive: true });
+      await writeFile(
+        configPath,
+        `${JSON.stringify({
+          model: "nexus-fireworks/auto",
+          small_model: "nexus-fireworks/firerouter/opus",
+          provider: {
+            "nexus-fireworks": { options: { apiKey: "fw_test_key_12345" }, models: { auto: { name: "Auto" } } },
+          },
+        })}\n`,
+      );
+
+      const notes = await runHarnessForwardMigrations(home);
+      // The default model didn't change, so the note doesn't claim it did.
+      assert.equal(notes.filter((n) => /moved OpenCode's small model and agent models on FireRouter to `auto`/.test(n)).length, 1, notes.join("\n"));
+      assert.equal(notes.filter((n) => /moved OpenCode to `auto`/.test(n)).length, 0, notes.join("\n"));
+      const migrated = JSON.parse(await readFile(configPath, "utf8"));
+      assert.equal(migrated.small_model, "nexus-fireworks/auto");
+      assert.equal(migrated.model, "nexus-fireworks/auto");
     });
   });
 
@@ -303,7 +372,7 @@ describe("runHarnessForwardMigrations", () => {
             "fireworks-ai": {
               options: {
                 apiKey: "fw_test_key_12345",
-                headers: { "x-anthropic-api-key": "sk-ant-legacy", "x-openai-api-key": "sk-proj-legacy", "X-User-Trace": "keep" },
+                headers: { "HTTP-Referer": "nexus/v1.0.0", "x-anthropic-api-key": "sk-ant-legacy", "x-openai-api-key": "sk-proj-legacy", "X-User-Trace": "keep" },
               },
               models: { "firerouter/opus": { name: "FireRouter" }, "auto-instant": { name: "Auto Instant" }, "kimi-latest": { name: "Kimi" } },
             },
@@ -314,12 +383,16 @@ describe("runHarnessForwardMigrations", () => {
       const notes = await runHarnessForwardMigrations(home);
       assert.equal(notes.filter((n) => /FireRouter is now Nexus Auto: moved OpenCode to `auto`/.test(n)).length, 1, notes.join("\n"));
       const migrated = JSON.parse(await readFile(configPath, "utf8"));
-      assert.equal(migrated.model, "fireworks-ai/auto");
+      assert.equal(migrated.model, "nexus-fireworks/auto");
       // The FireRouter picker row goes with the selection; provider-key
       // headers stay for Nexus Auto.
       // (the `auto` row is the upgrade's own auto backfill).
-      assert.deepEqual(Object.keys(migrated.provider["fireworks-ai"].models).sort(), ["auto", "kimi-latest"]);
-      assert.deepEqual(migrated.provider["fireworks-ai"].options.headers, {
+      assert.equal(migrated.provider["nexus-fireworks"].models["firerouter/opus"], undefined);
+      assert.equal(migrated.provider["nexus-fireworks"].models["auto-instant"], undefined);
+      assert.ok(migrated.provider["nexus-fireworks"].models.auto);
+      assert.ok(migrated.provider["nexus-fireworks"].models["kimi-latest"]);
+      assert.deepEqual(migrated.provider["nexus-fireworks"].options.headers, {
+        "HTTP-Referer": "nexus/v1.0.0",
         "x-anthropic-api-key": "sk-ant-legacy",
         "x-openai-api-key": "sk-proj-legacy",
         "X-User-Trace": "keep",
@@ -343,7 +416,7 @@ describe("runHarnessForwardMigrations", () => {
           model: "fireworks/firerouter/opus",
           provider: {
             "fireworks-ai": {
-              options: { apiKey: "fw_test_key_12345" },
+              options: { apiKey: "fw_test_key_12345", headers: { "HTTP-Referer": "nexus/v1.0.0" } },
               models: { "firerouter/opus": { name: "FireRouter" } },
             },
           },
@@ -352,7 +425,7 @@ describe("runHarnessForwardMigrations", () => {
 
       const notes = await runHarnessForwardMigrations(home);
       assert.equal(notes.filter((n) => /FireRouter is now Nexus Auto: moved OpenCode to `auto`/.test(n)).length, 1, notes.join("\n"));
-      assert.equal(JSON.parse(await readFile(configPath, "utf8")).model, "fireworks-ai/auto");
+      assert.equal(JSON.parse(await readFile(configPath, "utf8")).model, "nexus-fireworks/auto");
     });
   });
 
@@ -393,20 +466,20 @@ describe("runHarnessForwardMigrations", () => {
       await writeFile(
         configPath,
         `${JSON.stringify({
-          model: "fireworks-ai/auto",
+          model: "nexus-fireworks/auto",
           provider: {
-            "fireworks-ai": {
+            "nexus-fireworks": {
               options: { apiKey: "fw_test_key_12345" },
               models: { auto: { name: "Auto", modalities: { input: ["text", "image"] } } },
             },
           },
-          providers: { "fireworks-ai": { settings: { apiKey: "fw_test_key_12345" } } },
+          providers: { "nexus-fireworks": { settings: { apiKey: "fw_test_key_12345" } } },
         })}\n`,
       );
 
       const notes = await runHarnessForwardMigrations(home);
       assert.equal(notes.filter((n) => /OpenCode v2/.test(n)).length, 1, notes.join("\n"));
-      const native = JSON.parse(await readFile(configPath, "utf8")).providers["fireworks-ai"];
+      const native = JSON.parse(await readFile(configPath, "utf8")).providers["nexus-fireworks"];
       assert.deepEqual(native.models.auto, {
         name: "Auto",
         capabilities: {
@@ -431,10 +504,138 @@ describe("runHarnessForwardMigrations", () => {
     return { configPath, original };
   }
 
+  for (const legacyId of ["fireworks-ai", "fireworks"]) {
+    it(`moves the owned ${legacyId} route, keeps the original backup and refreshes the existing plugin`, async () => {
+      await withTempHome("forward-migrate-opencode-provider-", async (home) => {
+        const { configPath } = await writeOpencodeUpgradeFixture(home, {
+          config: {
+            model: `${legacyId}/accounts/example-account/models/example-model`,
+            provider: {
+              [legacyId]: {
+                options: { apiKey: "synthetic-nexus-key", headers: { "HTTP-Referer": "nexus/v1.0.0" } },
+              },
+            },
+            providers: {
+              ...(legacyId === "fireworks" ? { "fireworks-ai": { settings: { apiKey: "{env:MY_FW}" } } } : {}),
+            },
+          },
+        });
+        const before = JSON.parse(await readFile(configPath, "utf8"));
+        before.providers[legacyId] = opencodeV2ProviderEntry(before.provider[legacyId]);
+        await writeFile(configPath, JSON.stringify(before));
+        const dataDir = opencodeDataDir(home);
+        const original = '{  "model": "example/original" }\r\n';
+        const backupPath = opencodeBackupPath(dataDir, configPath);
+        await mkdir(dataDir, { recursive: true });
+        await writeFile(backupPath, JSON.stringify({ configPath, snapshot: { existed: true, raw: original } }));
+        const backup = await readFile(backupPath, "utf8");
+        assert.equal(await installOpencodePlugin(configPath), true);
+        const plugin = path.join(opencodePluginDir(configPath), "ultrafast.mjs");
+        const shipped = await readFile(plugin, "utf8");
+        await writeFile(plugin, "export {};\n");
+
+        const notes = await runHarnessForwardMigrations(home);
+        assert.ok(notes.some((n) => /Separated Nexus routing/.test(n)), notes.join("\n"));
+        assert.ok(notes.includes("Separated Nexus routing from native Fireworks sign-ins in OpenCode. Restart OpenCode to pick it up."));
+        assert.equal(await readFile(plugin, "utf8"), shipped);
+        const after = await readFile(configPath, "utf8");
+        const config = JSON.parse(after);
+        assert.equal(config.model, "nexus-fireworks/accounts/example-account/models/example-model");
+        assert.equal(config.provider[legacyId], undefined);
+        assert.equal(config.providers[legacyId], undefined);
+        const entry = config.provider["nexus-fireworks"];
+        assert.equal(entry.npm, "@ai-sdk/openai-compatible");
+        assert.equal(entry.options.baseURL, "https://api.fireworks.ai/inference/v1");
+        assert.equal(entry.options.apiKey, "synthetic-nexus-key");
+        assert.ok(entry.models["accounts/example-account/models/example-model"]);
+        assert.ok(entry.models.auto);
+        assert.deepEqual(config.providers["nexus-fireworks"], opencodeV2ProviderEntry(entry));
+        if (legacyId === "fireworks") {
+          assert.deepEqual(config.providers["fireworks-ai"], before.providers["fireworks-ai"]);
+        }
+        assert.deepEqual(await runHarnessForwardMigrations(home), []);
+        assert.equal(await readFile(configPath, "utf8"), after);
+        assert.equal(await readFile(backupPath, "utf8"), backup);
+        assert.equal(await disableOpencodeFireworks({ configPath, dataDir }), "restored");
+        assert.equal(await readFile(configPath, "utf8"), original);
+      });
+    });
+  }
+
+  it("migrates with an empty OpenCode catalog and explains how to restore the model list", async () => {
+    setServerlessCatalogSnapshot(buildServerlessCatalogSnapshot([]));
+    try {
+      await withTempHome("forward-migrate-opencode-empty-catalog-", async (home) => {
+        const { configPath } = await writeOpencodeUpgradeFixture(home, {
+          config: {
+            model: "fireworks-ai/auto",
+            provider: { "fireworks-ai": { options: { headers: { "HTTP-Referer": "nexus/v1.0.0" } } } },
+          },
+        });
+        const notes = await runHarnessForwardMigrations(home);
+        assert.ok(notes.includes(
+          "Separated Nexus routing from native Fireworks sign-ins in OpenCode. Restart OpenCode to pick it up. Re-run `nexus opencode on` to restore the full model list.",
+        ));
+        const config = await readJsonIfExists(configPath);
+        assert.equal(config.model, "nexus-fireworks/auto");
+        assert.deepEqual(Object.keys(config.provider["nexus-fireworks"].models), ["auto"]);
+      });
+    } finally {
+      warmTestCatalogSnapshot();
+    }
+  });
+
+  it("does not rewrite native Fireworks with a stale Nexus enabled flag or a user-edited v2 entry", async () => {
+    await withTempHome("forward-migrate-opencode-native-only-", async (home) => {
+      const config = {
+        model: "fireworks-ai/auto",
+        provider: { "fireworks-ai": { options: { apiKey: "{env:MY_FW}" } } },
+        providers: { "fireworks-ai": { settings: { apiKey: "{env:MY_FW}" } } },
+      };
+      for (const headers of [undefined, { "HTTP-Referer": "nexus/v1.0.0" }]) {
+        config.provider["fireworks-ai"].options.headers = headers;
+        const { configPath, original } = await writeOpencodeUpgradeFixture(home, { config });
+        const notes = await runHarnessForwardMigrations(home);
+        assert.deepEqual(notes, headers ? [
+          "Left an OpenCode config with an edited v2 Fireworks provider unchanged. Re-run `nexus opencode on` to separate Nexus routing from native Fireworks sign-ins.",
+        ] : []);
+        assert.equal(await readFile(configPath, "utf8"), original);
+      }
+    });
+  });
+
+  it("migrates a recorded custom OpenCode config even when another path is malformed", async () => {
+    await withTempHome("forward-migrate-opencode-custom-", async (home) => {
+      const broken = path.join(home, "broken.json");
+      const custom = path.join(home, "custom.json");
+      const dataDir = opencodeDataDir(home);
+      const original = '{  "model": "example/original" }\r\n';
+      await writeGlobalConfig(home, { harnesses: { opencode: {
+        enabled: false,
+        customPaths: [{ configPath: broken }, { configPath: custom }],
+      } } });
+      await writeFile(broken, "{");
+      await mkdir(dataDir, { recursive: true });
+      await writeJson(opencodeBackupPath(dataDir, custom), { configPath: custom, snapshot: { existed: true, raw: original } });
+      await writeFile(custom, JSON.stringify({
+        model: "fireworks-ai/auto",
+        provider: { "fireworks-ai": { options: { headers: { "HTTP-Referer": "nexus/v1.0.0" } } } },
+        providers: {},
+      }));
+      const notes = await runHarnessForwardMigrations(home);
+      assert.ok(notes.some((note) => /Couldn't migrate every OpenCode config/.test(note)), notes.join("\n"));
+      assert.equal(await readFile(broken, "utf8"), "{");
+      assert.equal((await readJsonIfExists(custom)).model, "nexus-fireworks/auto");
+      assert.ok((await readJsonIfExists(custom)).providers["nexus-fireworks"]);
+      assert.equal(await disableOpencodeFireworks({ configPath: custom, dataDir }), "restored");
+      assert.equal(await readFile(custom, "utf8"), original);
+    });
+  });
+
   const managedOpencodeConfig = {
-    model: "fireworks-ai/auto",
+    model: "nexus-fireworks/auto",
     provider: {
-      "fireworks-ai": { options: { apiKey: "fw_test_key_12345" }, models: { auto: { name: "Auto" } } },
+      "nexus-fireworks": { options: { apiKey: "fw_test_key_12345" }, models: { auto: { name: "Auto" } } },
     },
   };
 
@@ -449,7 +650,7 @@ describe("runHarnessForwardMigrations", () => {
       );
       const after = await readFile(configPath, "utf8");
       const config = JSON.parse(after);
-      assert.deepEqual(config.provider["fireworks-ai"].models.auto, { name: "Auto", reasoning: true });
+      assert.deepEqual(config.provider["nexus-fireworks"].models.auto, { name: "Auto", reasoning: true });
       assert.equal(config.providers, undefined);
       const again = await runHarnessForwardMigrations(home);
       assert.equal(again.filter((n) => /OpenCode's Fireworks models/.test(n)).length, 0, again.join("\n"));
@@ -461,7 +662,7 @@ describe("runHarnessForwardMigrations", () => {
     await withTempHome("forward-migrate-opencode-partial-", async (home) => {
       const variants = Object.fromEntries(["low", "medium", "high"].map((id) => [id, { reasoningEffort: id }]));
       const config = structuredClone(managedOpencodeConfig);
-      config.provider["fireworks-ai"].models.auto.variants = variants;
+      config.provider["nexus-fireworks"].models.auto.variants = variants;
       const { configPath, original } = await writeOpencodeUpgradeFixture(home, { config });
       const notes = await runHarnessForwardMigrations(home);
       assert.equal(notes.filter((n) => /OpenCode's Fireworks models/.test(n)).length, 0, notes.join("\n"));
@@ -481,15 +682,15 @@ describe("runHarnessForwardMigrations", () => {
       name: "Fireworks",
       globalProvider: "fireworks",
       config: {
-        model: "fireworks-ai/auto",
+        model: "nexus-fireworks/auto",
         provider: {
-          "fireworks-ai": {
+          "nexus-fireworks": {
             options: { apiKey: "fw_test_key_12345" },
             models: { auto: { name: "Auto", reasoning: true }, "example-model": { name: "Example", variants: userVariants } },
           },
         },
         providers: {
-          "fireworks-ai": {
+          "nexus-fireworks": {
             settings: { apiKey: "fw_test_key_12345" },
             models: {
               auto: {
@@ -533,7 +734,7 @@ describe("runHarnessForwardMigrations", () => {
           const configPath = opencodeConfigPath(home);
           await mkdir(path.dirname(configPath), { recursive: true });
           const old = structuredClone(config);
-          Object.assign(old.providers["fireworks-ai"].models.auto.capabilities, {
+          Object.assign(old.providers["nexus-fireworks"].models.auto.capabilities, {
             tools: true, input: ["text", "image"], output: ["text"],
           });
           await writeFile(configPath, JSON.stringify(old));
@@ -591,7 +792,7 @@ describe("runHarnessForwardMigrations", () => {
     model: "fireworks-ai/glm-latest",
     provider: {
       "fireworks-ai": {
-        options: { apiKey: "fw_test_key_12345" },
+        options: { apiKey: "fw_test_key_12345", headers: { "HTTP-Referer": "nexus/v1.0.0" } },
         models: {
           auto: { name: "Auto" },
           "glm-latest": { name: "GLM 5.3 (Latest)" },
@@ -611,9 +812,11 @@ describe("runHarnessForwardMigrations", () => {
         const notes = await runHarnessForwardMigrations(home);
         assert.equal(notes.filter((n) => /duplicate Fireworks models/.test(n)).length, 1, notes.join("\n"));
         const config = JSON.parse(await readFile(configPath, "utf8"));
-        assert.equal(config.model, "fireworks-ai/accounts/fireworks/routers/glm-latest");
-        assert.deepEqual(Object.keys(config.provider["fireworks-ai"].models), ["auto", "kimi-latest"]);
-        assert.deepEqual(Object.keys(config.providers["fireworks-ai"].models), ["auto", "kimi-latest"]);
+        assert.equal(config.model, "nexus-fireworks/accounts/fireworks/routers/glm-latest");
+        assert.equal(config.provider["nexus-fireworks"].models["glm-latest"], undefined);
+        assert.ok(config.provider["nexus-fireworks"].models["accounts/fireworks/routers/glm-latest"]);
+        assert.ok(config.provider["nexus-fireworks"].models["kimi-latest"]);
+        assert.deepEqual(Object.keys(config.providers["nexus-fireworks"].models), Object.keys(config.provider["nexus-fireworks"].models));
 
         const again = await runHarnessForwardMigrations(home);
         assert.equal(again.filter((n) => /OpenCode/.test(n)).length, 0, again.join("\n"));
@@ -632,14 +835,14 @@ describe("runHarnessForwardMigrations", () => {
       assert.equal(notes.filter((n) => /duplicate Fireworks models/.test(n)).length, 0, notes.join("\n"));
       const updated = JSON.parse(await readFile(configPath, "utf8"));
       const { auto: previousAuto, ...previousModels } = config.provider["fireworks-ai"].models;
-      const { auto: updatedAuto, ...updatedModels } = updated.provider["fireworks-ai"].models;
+      const { auto: updatedAuto, ...updatedModels } = updated.provider["nexus-fireworks"].models;
       assert.deepEqual(
-        updatedModels,
+        Object.fromEntries(Object.keys(previousModels).map((id) => [id, updatedModels[id]])),
         Object.fromEntries(Object.entries(previousModels).map(([id, row]) => [id, { ...row, reasoning: true }])),
       );
       assert.equal(updatedAuto.name, previousAuto.name);
       assert.equal(updatedAuto.reasoning, true);
-      assert.equal(updated.model, config.model);
+      assert.equal(updated.model, "nexus-fireworks/glm-latest");
       assert.equal(updated.providers, undefined);
     });
   });
@@ -702,7 +905,7 @@ describe("runHarnessForwardMigrations", () => {
       await mkdir(path.dirname(opencodePath), { recursive: true });
       await writeJson(opencodePath, {
         provider: {
-          "fireworks-ai": { options: { apiKey: "fw_test", headers: { "x-routing-preference": "5", "X-User-Trace": "keep" } } },
+          "nexus-fireworks": { options: { apiKey: "fw_test", headers: { "x-routing-preference": "5", "X-User-Trace": "keep" } } },
         },
       });
       const piPath = piModelsPath(home);
@@ -731,7 +934,7 @@ describe("runHarnessForwardMigrations", () => {
       );
       const claudeHeaders = (await readJsonIfExists(settingsPath)).env.ANTHROPIC_CUSTOM_HEADERS;
       assert.equal(claudeHeaders, "X-Fireworks-Api-Key: fw_test\nX-User-Trace: keep");
-      const opencodeHeaders = (await readJsonIfExists(opencodePath)).provider["fireworks-ai"].options.headers;
+      const opencodeHeaders = (await readJsonIfExists(opencodePath)).provider["nexus-fireworks"].options.headers;
       assert.deepEqual(opencodeHeaders, { "X-User-Trace": "keep" });
       assert.deepEqual((await readJsonIfExists(piPath)).providers.fireworks.headers, { "X-User-Trace": "keep" });
       // VS Code is off, so its config is left alone.

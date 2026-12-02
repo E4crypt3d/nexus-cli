@@ -18,9 +18,9 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 
+import { colorsEnabled } from "../../../ui/color.mjs";
 import { ANSI } from "../../../ui/palette.mjs";
 import { sanitize } from "../../../ui/sanitize.mjs";
-import { colorEnabled } from "../../../ui/term.mjs";
 import {
   COST_COL,
   MODEL_COL,
@@ -493,7 +493,7 @@ export async function runUsageMeter({
   // Fullscreen redraw needs colour SGR + cursor addressing. On a TTY with
   // NO_COLOR / TERM=dumb, `Dashboard.fullscreen` would be false and `draw()`
   // would no-op — leaving a blank screen. Fall back to plain scrolling output.
-  const colorOn = Boolean(colorEnabled(stream) && !plain);
+  const colorOn = Boolean(colorsEnabled(stream) && !plain);
   applyMeterStyle(colorOn);
   const usePlain = plain || !colorOn;
 

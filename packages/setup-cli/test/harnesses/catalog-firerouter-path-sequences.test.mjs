@@ -84,13 +84,13 @@ describe("FireRouter path catalog sequences across harnesses", () => {
 
       // What an earlier release wrote for `--model firerouter/test-model`.
       const seeded = JSON.parse(await readFile(opencodeConfigPath(home), "utf8"));
-      seeded.model = `fireworks-ai/${FIREROUTER_TEST_PATH}`;
+      seeded.model = `nexus-fireworks/${FIREROUTER_TEST_PATH}`;
       seeded.provider[OPENCODE_FIREWORKS_PROVIDER_ID].models[FIREROUTER_TEST_PATH] = { name: "FireRouter" };
       await writeFile(opencodeConfigPath(home), JSON.stringify(seeded));
 
       await onOk(home, ["opencode", "on", "--api-key", API_KEY]);
       const config = JSON.parse(await readFile(opencodeConfigPath(home), "utf8"));
-      assert.equal(config.model, "fireworks-ai/auto");
+      assert.equal(config.model, "nexus-fireworks/auto");
       const models = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID]?.models ?? {};
       assert.ok(!models[FIREROUTER_TEST_PATH], "firerouter override dropped on plain re-on");
       assert.ok(models["kimi-latest"]);

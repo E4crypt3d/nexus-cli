@@ -43,7 +43,7 @@ describe("Model Access: configured models the catalog no longer lists", () => {
     await withOpencodeHome(async (home) => {
       const first = await asAccount(home, KEY_V1, ["opencode", "on", "--model", "deepseek-v4-flash"]);
       assert.equal(first.code, 0, first.stderr);
-      assert.equal(JSON.parse(await readFile(opencodeConfigPath(home), "utf8")).model, "fireworks-ai/accounts/fireworks/models/deepseek-v4-flash");
+      assert.equal(JSON.parse(await readFile(opencodeConfigPath(home), "utf8")).model, "nexus-fireworks/accounts/fireworks/models/deepseek-v4-flash");
 
       // The account's catalog no longer lists the model.
       const reOn = await asAccount(home, KEY_V2, ["opencode", "on"]);
@@ -53,7 +53,7 @@ describe("Model Access: configured models the catalog no longer lists", () => {
       // The catalog lists no `auto` row, so the offer is a model it does list.
       assert.match(reOn.stderr, /nexus opencode on --model glm-latest/);
       // Without a terminal nothing is switched.
-      assert.equal(JSON.parse(await readFile(opencodeConfigPath(home), "utf8")).model, "fireworks-ai/accounts/fireworks/models/deepseek-v4-flash");
+      assert.equal(JSON.parse(await readFile(opencodeConfigPath(home), "utf8")).model, "nexus-fireworks/accounts/fireworks/models/deepseek-v4-flash");
 
       const status = await runFireconnect(["opencode", "status", "--json"], { HOME: home });
       assert.equal(status.code, 0, status.stderr);
@@ -179,7 +179,7 @@ describe("Model Access: configured models the catalog no longer lists", () => {
       assert.equal(first.code, 0, first.stderr);
       // OpenCode now holds another account's key; only account A's catalog is cached.
       const config = JSON.parse(await readFile(opencodeConfigPath(home), "utf8"));
-      config.provider["fireworks-ai"].options.apiKey = KEY_V2;
+      config.provider["nexus-fireworks"].options.apiKey = KEY_V2;
       await writeFile(opencodeConfigPath(home), JSON.stringify(config, null, 2));
       const status = JSON.parse((await runFireconnect(["opencode", "status", "--json"], { HOME: home })).stdout);
       assert.equal(status.modelAccess.checked, false);

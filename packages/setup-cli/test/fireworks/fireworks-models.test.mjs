@@ -44,11 +44,12 @@ import {
 
 import { mockServerlessModel, mockServerlessModelRows } from "../helpers.mjs";
 
-describe("fireworks-models serverless catalog", () => {  test("fetchServerlessCatalogRaw uses the flat serverless models API with coding filter", async () => {
+describe("fireworks-models serverless catalog", () => {
+  test("fetchServerlessCatalogRaw fetches the unfiltered flat serverless models API by default and honors useCases", async () => {
     const previousFetch = globalThis.fetch;
-    let requestedUrl = "";
+    const requestedUrls = [];
     globalThis.fetch = async (url) => {
-      requestedUrl = String(url);
+      requestedUrls.push(String(url));
       return {
         ok: true,
         json: async () => ({
@@ -62,10 +63,14 @@ describe("fireworks-models serverless catalog", () => {  test("fetchServerlessCa
       const models = await fetchServerlessCatalogRaw("fw_test_key");
       assert.equal(models.length, 1);
       assert.equal(models[0].id, "accounts/fireworks/models/glm-5p2");
-      const parsed = new URL(requestedUrl);
-      assert.equal(parsed.pathname, "/v1/serverless/models");
-      assert.equal(parsed.searchParams.get("format"), null);
-      assert.equal(parsed.searchParams.get("use_cases"), SERVERLESS_CODING_USE_CASE);
+      const defaultUrl = new URL(requestedUrls[0]);
+      assert.equal(defaultUrl.pathname, "/v1/serverless/models");
+      assert.equal(defaultUrl.searchParams.get("format"), null);
+      assert.equal(defaultUrl.searchParams.get("use_cases"), null);
+
+      await fetchServerlessCatalogRaw("fw_test_key", { useCases: SERVERLESS_CODING_USE_CASE });
+      const filteredUrl = new URL(requestedUrls[1]);
+      assert.equal(filteredUrl.searchParams.get("use_cases"), SERVERLESS_CODING_USE_CASE);
     } finally {
       globalThis.fetch = previousFetch;
     }
@@ -1707,5 +1712,353 @@ describe("fireworks-models serverless catalog", () => {  test("fetchServerlessCa
     // Flash is a distinct model, not a speed tier: it must not land in FAST ROUTERS.
     assert.equal(bySection["FAST ROUTERS"], undefined);
     assert.deepEqual(bySection["INDIVIDUAL MODELS"], ["glm-5p3", "glm-5p2-flash", "glm-5p2"]);
+  });
+
+  test("loadServerlessCatalog prices non-coding serverless models and mode variants without widening the coding picker", async () => {
+    const previousFetch = globalThis.fetch;
+    const rows = [
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-coding-model",
+        display_name: "Example Coding Model",
+        use_cases: ["coding"],
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "0.50", unit: "1M tokens" },
+          { sku: "LLM input tokens (cached)", amount: "0.10", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "1.50", unit: "1M tokens" },
+        ],
+      }),
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-general-model",
+        display_name: "Example General Model",
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "0.07", unit: "1M tokens" },
+          { sku: "LLM input tokens (cached)", amount: "0.003", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "0.281", unit: "1M tokens" },
+        ],
+      }),
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-general-model",
+        display_name: "Example General Model",
+        serverless_mode: "priority",
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "0.14", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "0.56", unit: "1M tokens" },
+        ],
+      }),
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-general-model",
+        display_name: "Example General Model",
+        serverless_mode: "flex",
+        usage_identifier: "accounts/fireworks/routers/example-general-model-flex",
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "0.035", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "0.14", unit: "1M tokens" },
+        ],
+      }),
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-general-model",
+        display_name: "Example General Model",
+        serverless_mode: "spot",
+        usage_identifier: "accounts/fireworks/routers/example-general-model-spot",
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "0.02", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "0.08", unit: "1M tokens" },
+        ],
+      }),
+    ];
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/v1/serverless/models")) {
+        return { ok: true, json: async () => ({ object: "list", data: rows }) };
+      }
+      return { ok: true, json: async () => ({ tier: "PRO" }) };
+    };
+
+    const home = mkdtempSync(path.join(os.tmpdir(), "fc-catalog-unfiltered-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    setServerlessCatalogSnapshot(null);
+    try {
+      await withPlanTier("ENTERPRISE", async () => {
+        const loaded = await loadServerlessCatalog({ apiKey: "fw_test_key", refresh: true });
+        const pickerIds = loaded.catalog.map((entry) => entry.id);
+        assert.deepEqual(pickerIds, ["auto", "accounts/fireworks/models/example-coding-model"]);
+
+        const general = lookupFireworksPricing("accounts/fireworks/models/example-general-model");
+        assert.equal(general?.input, 0.07);
+        assert.equal(general?.cachedInput, 0.003);
+        assert.equal(general?.output, 0.281);
+
+        const flex = lookupFireworksPricing("accounts/fireworks/routers/example-general-model-flex");
+        assert.equal(flex?.input, 0.035);
+        assert.equal(flex?.tier, "flex");
+
+        const spot = lookupFireworksPricing("accounts/fireworks/routers/example-general-model-spot");
+        assert.equal(spot?.input, 0.02);
+        assert.equal(spot?.tier, "spot");
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.HOME = prevHome;
+      setServerlessCatalogSnapshot(null);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("loadServerlessCatalog retains last-known pricing for retired models across refreshes of the same key", async () => {
+    const previousFetch = globalThis.fetch;
+    let phase = 1;
+    globalThis.fetch = async (url) => {
+      if (!String(url).includes("/v1/serverless/models")) {
+        return { ok: true, json: async () => ({ tier: "PRO" }) };
+      }
+      const data = phase === 1
+        ? [
+          mockServerlessModel({
+            id: "accounts/fireworks/models/example-active-model",
+            use_cases: ["coding"],
+            pricing: [
+              { sku: "LLM input tokens (uncached)", amount: "1.00", unit: "1M tokens" },
+              { sku: "LLM output tokens", amount: "3.00", unit: "1M tokens" },
+            ],
+          }),
+          mockServerlessModel({
+            id: "accounts/fireworks/models/example-retired-model",
+            pricing: [
+              { sku: "LLM input tokens (uncached)", amount: "0.40", unit: "1M tokens" },
+              { sku: "LLM output tokens", amount: "1.20", unit: "1M tokens" },
+            ],
+          }),
+        ]
+        : [
+          mockServerlessModel({
+            id: "accounts/fireworks/models/example-active-model",
+            use_cases: ["coding"],
+            pricing: [
+              { sku: "LLM input tokens (uncached)", amount: "0.80", unit: "1M tokens" },
+              { sku: "LLM output tokens", amount: "2.40", unit: "1M tokens" },
+            ],
+          }),
+        ];
+      return { ok: true, json: async () => ({ object: "list", data }) };
+    };
+
+    const home = mkdtempSync(path.join(os.tmpdir(), "fc-catalog-retired-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    setServerlessCatalogSnapshot(null);
+    try {
+      await withPlanTier("ENTERPRISE", async () => {
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-retired-model")?.input, 0.4);
+
+        phase = 2;
+        const refreshed = await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        assert.deepEqual(
+          refreshed.catalog.map((entry) => entry.id),
+          ["auto", "accounts/fireworks/models/example-active-model"],
+        );
+        // Active model takes the updated live price.
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-active-model")?.input, 0.8);
+        // Retired model keeps its last-known cached price.
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-retired-model")?.input, 0.4);
+
+        // Switching to a different API key must not inherit the prior key's retired prices.
+        await loadServerlessCatalog({ apiKey: "fw_other_key", refresh: true });
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-retired-model"), null);
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.HOME = prevHome;
+      setServerlessCatalogSnapshot(null);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("loadServerlessCatalog does not carry retired rates from a legacy cache or a different gateway origin", async () => {
+    const previousFetch = globalThis.fetch;
+    const activeOnly = [
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-active-model",
+        use_cases: ["coding"],
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "1.00", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "3.00", unit: "1M tokens" },
+        ],
+      }),
+    ];
+    const withInjected = [
+      ...activeOnly,
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-override-only",
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "9.99", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "9.99", unit: "1M tokens" },
+        ],
+      }),
+    ];
+    globalThis.fetch = async (url) => ({
+      ok: true,
+      json: async () => ({
+        object: "list",
+        data: String(url).startsWith("https://override.example") ? withInjected : activeOnly,
+      }),
+    });
+
+    const home = mkdtempSync(path.join(os.tmpdir(), "fc-catalog-origin-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    setServerlessCatalogSnapshot(null);
+    try {
+      await withPlanTier("ENTERPRISE", async () => {
+        // Legacy cache with no keyFingerprint must not leak rates onto a new key.
+        cacheServerlessCatalogSnapshot(buildServerlessCatalogSnapshot(withInjected));
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-override-only"), null);
+
+        // Cache populated from an override gateway must not survive a refresh against the official gateway.
+        await withEnvVar("NEXUS_GATEWAY_URL", "https://override.example", async () => {
+          await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+          assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-override-only")?.input, 9.99);
+        });
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-override-only"), null);
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.HOME = prevHome;
+      setServerlessCatalogSnapshot(null);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("loadServerlessCatalog does not carry an old rate onto a retargeted alias whose new target has no live rate", async () => {
+    const previousFetch = globalThis.fetch;
+    let phase = 1;
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        object: "list",
+        data: phase === 1
+          ? [
+            mockServerlessModel({
+              id: "accounts/fireworks/models/example-v1",
+              use_cases: ["coding"],
+              aliases: ["accounts/fireworks/routers/example-latest"],
+              pricing: [
+                { sku: "LLM input tokens (uncached)", amount: "0.50", unit: "1M tokens" },
+                { sku: "LLM output tokens", amount: "1.50", unit: "1M tokens" },
+              ],
+            }),
+          ]
+          : [
+            mockServerlessModel({
+              id: "accounts/fireworks/models/example-v2",
+              use_cases: ["coding"],
+              aliases: ["accounts/fireworks/routers/example-latest"],
+              pricing: [],
+            }),
+          ],
+      }),
+    });
+
+    const home = mkdtempSync(path.join(os.tmpdir(), "fc-catalog-retarget-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    setServerlessCatalogSnapshot(null);
+    try {
+      await withPlanTier("ENTERPRISE", async () => {
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        assert.equal(lookupFireworksPricing("accounts/fireworks/routers/example-latest")?.input, 0.5);
+
+        phase = 2;
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        // Retargeted alias must not keep v1's old rate when v2 has no live rate.
+        assert.equal(lookupFireworksPricing("accounts/fireworks/routers/example-latest"), null);
+        // Retired v1 itself keeps its last-known rate.
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-v1")?.input, 0.5);
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.HOME = prevHome;
+      setServerlessCatalogSnapshot(null);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("loadServerlessCatalog ignores non-array aliases during retired-rate retention", async () => {
+    const previousFetch = globalThis.fetch;
+    let phase = 1;
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        object: "list",
+        data: [
+          mockServerlessModel({
+            id: "accounts/fireworks/models/example-model",
+            use_cases: ["coding"],
+            aliases: phase === 1 ? [] : { unexpected: true },
+            pricing: [
+              { sku: "LLM input tokens (uncached)", amount: phase === 1 ? "0.50" : "0.75", unit: "1M tokens" },
+              { sku: "LLM output tokens", amount: "1.50", unit: "1M tokens" },
+            ],
+          }),
+        ],
+      }),
+    });
+
+    const home = mkdtempSync(path.join(os.tmpdir(), "fc-catalog-malformed-aliases-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    setServerlessCatalogSnapshot(null);
+    try {
+      await withPlanTier("ENTERPRISE", async () => {
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        phase = 2;
+        await loadServerlessCatalog({ apiKey: "fw_same_key", refresh: true });
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-model")?.input, 0.75);
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.HOME = prevHome;
+      setServerlessCatalogSnapshot(null);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("loadServerlessCatalog keeps an untagged auto router row when other models carry non-coding use_cases", async () => {
+    const previousFetch = globalThis.fetch;
+    const rows = [
+      {
+        id: "accounts/fireworks/routers/auto",
+        kind: "router",
+        usage_identifier: "accounts/fireworks/routers/auto",
+      },
+      mockServerlessModel({
+        id: "accounts/fireworks/models/example-chat-only",
+        use_cases: ["chat"],
+        pricing: [
+          { sku: "LLM input tokens (uncached)", amount: "0.10", unit: "1M tokens" },
+          { sku: "LLM output tokens", amount: "0.30", unit: "1M tokens" },
+        ],
+      }),
+    ];
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ object: "list", data: rows }) });
+
+    const home = mkdtempSync(path.join(os.tmpdir(), "fc-catalog-untagged-auto-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    setServerlessCatalogSnapshot(null);
+    try {
+      await withPlanTier("ENTERPRISE", async () => {
+        const loaded = await loadServerlessCatalog({ apiKey: "fw_test_key", refresh: true });
+        assert.deepEqual(loaded.catalog.map((entry) => entry.id), ["auto"]);
+        assert.equal(lookupFireworksPricing("accounts/fireworks/models/example-chat-only")?.input, 0.1);
+      });
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.HOME = prevHome;
+      setServerlessCatalogSnapshot(null);
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

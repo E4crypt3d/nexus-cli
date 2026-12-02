@@ -49,15 +49,15 @@ import {
 } from "../harnesses/codex/catalog.mjs";
 import { isChatGptRunning } from "../harnesses/codex/ide-running.mjs";
 import {
-  OPENCODE_FIREWORKS_PROVIDER_ID,
   buildOpencodeModelEntry,
   opencodeAutoModelKey,
   opencodeConfigPath,
-  opencodeProviderStatus,
+  opencodeWritableFireworksProviderId,
   readRawIfExists,
   withOpencodeReasoningEffort,
   writeOpencodeConfig,
 } from "../harnesses/opencode/core.mjs";
+import { readConfigFile } from "../harnesses/opencode/nexus-plugin/ultrafast.mjs";
 import {
   buildModelEntry,
   chatLanguageModelsPath,
@@ -141,19 +141,19 @@ async function enabledFireworksHarness(home, harnessId) {
 
 async function ensureOpencodeAuto(home) {
   const resolvedPath = opencodeConfigPath(home);
-  const snapshot = await readRawIfExists(resolvedPath);
-  if (!snapshot.existed || !snapshot.raw.trim()) {
+  const raw = await readConfigFile(resolvedPath).catch((error) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return "";
+    throw error;
+  });
+  if (!raw.trim()) {
     return false;
   }
-  const config = JSON.parse(snapshot.raw);
-  if (opencodeProviderStatus(config) !== "fireworks") {
+  const config = JSON.parse(raw);
+  const id = opencodeWritableFireworksProviderId(config);
+  if (!id || id === "fireworks") {
     return false;
   }
-  // Creating provider["fireworks-ai"] would claim a native v2 entry the user owns.
-  if (!config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID] && config.providers?.[OPENCODE_FIREWORKS_PROVIDER_ID]) {
-    return false;
-  }
-  const provider = config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID] ?? {};
+  const provider = config.provider[id];
   const models = { ...(provider.models ?? {}) };
   if (Object.keys(models).some((id) => opencodeAutoModelKey(id) === "auto")) {
     return false;
@@ -163,12 +163,12 @@ async function ensureOpencodeAuto(home) {
     ...config,
     provider: {
       ...config.provider,
-      [OPENCODE_FIREWORKS_PROVIDER_ID]: {
+      [id]: {
         ...provider,
         models: { auto: withOpencodeReasoningEffort("auto", buildOpencodeModelEntry("auto"), provider.npm), ...models },
       },
     },
-  }, { mode: typeof storedApiKey === "string" && storedApiKey ? 0o600 : undefined });
+  }, { mode: typeof storedApiKey === "string" && storedApiKey ? 0o600 : undefined, providerIds: [id] });
   return true;
 }
 

@@ -66,7 +66,7 @@ describe("opencode catalog model handling", () => {
     }
   });
 
-  it("writes provider model overrides only for routers, not catalog models", async () => {
+  it("writes explicit provider rows for both routers and catalog models", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "fc-opencode-models-"));
     const configPath = path.join(home, "opencode.json");
     const dataDir = path.join(home, "data");
@@ -91,10 +91,10 @@ describe("opencode catalog model handling", () => {
     });
 
     const config = JSON.parse(await readFile(configPath, "utf8"));
-    assert.equal(config.model, "fireworks-ai/auto");
-    const models = config.provider["fireworks-ai"].models;
-    assert.equal(models["deepseek-v4-flash"], undefined);
-    assert.equal(models["glm-5p2-fast"], undefined);
+    assert.equal(config.model, "nexus-fireworks/auto");
+    const models = config.provider["nexus-fireworks"].models;
+    assert.ok(models["accounts/fireworks/models/deepseek-v4-flash"]);
+    assert.ok(models["accounts/fireworks/routers/glm-5p2-fast"]);
     assert.ok(models["glm-fast-latest"]);
     assert.ok(models["glm-latest"]);
     assert.ok(models["kimi-fast-latest"]);
@@ -132,8 +132,8 @@ describe("opencode catalog model handling", () => {
     });
 
     const config = JSON.parse(await readFile(configPath, "utf8"));
-    assert.equal(config.model, "fireworks-ai/firerouter/x");
-    const models = config.provider?.["fireworks-ai"]?.models ?? {};
+    assert.equal(config.model, "nexus-fireworks/firerouter/x");
+    const models = config.provider?.["nexus-fireworks"]?.models ?? {};
     assert.ok(models["firerouter/x"], "override keyed by full short ref");
     assert.equal(models.x, undefined, "must not collapse to last path segment");
     assert.equal(models["firerouter/x"].limit.context, 1_048_575);
@@ -155,8 +155,8 @@ describe("opencode catalog model handling", () => {
     });
 
     const config = JSON.parse(await readFile(configPath, "utf8"));
-    assert.equal(config.model, "fireworks-ai/auto");
-    const entry = config.provider?.["fireworks-ai"]?.models?.auto;
+    assert.equal(config.model, "nexus-fireworks/auto");
+    const entry = config.provider?.["nexus-fireworks"]?.models?.auto;
     assert.ok(entry, "auto is absent from models.dev, so it needs an explicit override");
     assert.equal(entry.limit.context, 1_048_575);
     assert.equal(entry.limit.output, 131_072);
@@ -185,8 +185,8 @@ describe("opencode catalog model handling", () => {
 
     // Legacy builds wrote catalog models and mixed full-id keys alongside short slugs.
     const stale = JSON.parse(await readFile(configPath, "utf8"));
-    stale.provider["fireworks-ai"].models = {
-      ...stale.provider["fireworks-ai"].models,
+    stale.provider["nexus-fireworks"].models = {
+      ...stale.provider["nexus-fireworks"].models,
       "accounts/fireworks/routers/glm-fast-latest": { name: "legacy full id" },
       "fireworks-ai/glm-fast-latest": { name: "legacy provider prefix" },
       "deepseek-v4-flash": { name: "stale catalog model" },
@@ -202,7 +202,7 @@ describe("opencode catalog model handling", () => {
       catalogAvailable: true,
     });
 
-    const models = JSON.parse(await readFile(configPath, "utf8")).provider["fireworks-ai"].models;
+    const models = JSON.parse(await readFile(configPath, "utf8")).provider["nexus-fireworks"].models;
     assert.ok(models["accounts/fireworks/routers/glm-fast-latest"]);
     assert.ok(models["fireworks-ai/glm-fast-latest"]);
     assert.equal(models["deepseek-v4-flash"], undefined);
@@ -232,17 +232,17 @@ describe("opencode catalog model handling", () => {
       });
       await enable();
 
-      const withCost = JSON.parse(await readFile(configPath, "utf8")).provider["fireworks-ai"].models["glm-latest"];
+      const withCost = JSON.parse(await readFile(configPath, "utf8")).provider["nexus-fireworks"].models["glm-latest"];
       assert.ok(withCost?.cost?.input, "standard key registers metered cost");
 
       const stale = JSON.parse(await readFile(configPath, "utf8"));
-      stale.provider["fireworks-ai"].models["glm-latest"].cost = { input: 99, output: 99 };
-      stale.provider["fireworks-ai"].models["glm-latest"].limit = { context: 1, output: 1 };
+      stale.provider["nexus-fireworks"].models["glm-latest"].cost = { input: 99, output: 99 };
+      stale.provider["nexus-fireworks"].models["glm-latest"].limit = { context: 1, output: 1 };
       await writeFile(configPath, `${JSON.stringify(stale, null, 2)}\n`);
 
       await enable();
 
-      const entry = JSON.parse(await readFile(configPath, "utf8")).provider["fireworks-ai"].models["glm-latest"];
+      const entry = JSON.parse(await readFile(configPath, "utf8")).provider["nexus-fireworks"].models["glm-latest"];
       assert.deepEqual(entry.cost, withCost.cost);
       assert.ok(entry.limit.context >= 1_000_000, "limits still resolved");
     } finally {
@@ -250,15 +250,15 @@ describe("opencode catalog model handling", () => {
     }
   });
 
-  it("offline re-on leaves existing provider model keys unchanged", async () => {
+  it("offline re-on keeps existing rows and ensures the selected key is registered", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "fc-opencode-offline-legacy-"));
     const configPath = path.join(home, "opencode.json");
     const dataDir = path.join(home, "data");
     await mkdir(dataDir, { recursive: true });
     await writeFile(configPath, `${JSON.stringify({
-      model: "fireworks-ai/glm-fast-latest",
+      model: "nexus-fireworks/glm-fast-latest",
       provider: {
-        "fireworks-ai": {
+        "nexus-fireworks": {
           options: { apiKey: "fw_test_key_12345" },
           models: {
             "fireworks-ai/glm-fast-latest": { name: "legacy provider prefix" },
@@ -276,10 +276,11 @@ describe("opencode catalog model handling", () => {
       catalogModelIds: [],
     });
 
-    const models = JSON.parse(await readFile(configPath, "utf8")).provider["fireworks-ai"].models;
+    const models = JSON.parse(await readFile(configPath, "utf8")).provider["nexus-fireworks"].models;
     assert.deepEqual(Object.keys(models).sort(), [
       "accounts/fireworks/routers/kimi-fast-latest",
       "fireworks-ai/glm-fast-latest",
+      "glm-fast-latest",
     ]);
   });
 
@@ -289,9 +290,9 @@ describe("opencode catalog model handling", () => {
     const dataDir = path.join(home, "data");
     await mkdir(dataDir, { recursive: true });
     await writeFile(configPath, `${JSON.stringify({
-      model: "fireworks-ai/kimi-latest",
+      model: "nexus-fireworks/kimi-latest",
       provider: {
-        "fireworks-ai": {
+        "nexus-fireworks": {
           options: { apiKey: "fw_test_key_12345" },
           models: {
             "kimi-latest": { name: "kimi-latest" },
@@ -331,7 +332,7 @@ describe("opencode catalog model handling", () => {
       });
 
       const config = JSON.parse(await readFile(configPath, "utf8"));
-      const models = config.provider["fireworks-ai"].models;
+      const models = config.provider["nexus-fireworks"].models;
       assert.equal(models["kimi-latest"].modalities, undefined);
       assert.equal(models["glm-fast-latest"].modalities, undefined);
       assert.equal(models["glm-fast-latest"].limit, undefined);
@@ -400,12 +401,12 @@ describe("opencode catalog model handling", () => {
       });
 
       const config = JSON.parse(await readFile(configPath, "utf8"));
-      assert.equal(config.model, "fireworks-ai/inkling");
-      const inkling = config.provider["fireworks-ai"].models.inkling;
+      assert.equal(config.model, "nexus-fireworks/inkling");
+      const inkling = config.provider["nexus-fireworks"].models.inkling;
       assert.equal(inkling.limit.context, 1_048_576);
       assert.equal(inkling.limit.output, 131_072);
       assert.deepEqual(inkling.modalities, { input: ["text", "image"] });
-      assert.equal(config.provider["fireworks-ai"].models["deepseek-v4-flash"], undefined);
+      assert.ok(config.provider["nexus-fireworks"].models["accounts/fireworks/models/deepseek-v4-flash"]);
     } finally {
       clearModelsDevFireworksRegistry();
       setServerlessCatalogSnapshot(null);
@@ -413,7 +414,7 @@ describe("opencode catalog model handling", () => {
   });
 });
 
-describe("opencode skips overrides for models OpenCode already lists", () => {
+describe("opencode model IDs for models.dev entries", () => {
   const GLM_LATEST = "accounts/fireworks/routers/glm-latest";
   const KIMI_LATEST = "accounts/fireworks/routers/kimi-latest";
 
@@ -435,7 +436,7 @@ describe("opencode skips overrides for models OpenCode already lists", () => {
     assert.equal(opencodeNeedsProviderModelOverride("glm-latest"), true);
   });
 
-  it("on selects the models.dev row and drops a stale duplicate override", async () => {
+  it("on selects the full models.dev ID and retains an explicit row", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "fc-opencode-dedupe-"));
     const configPath = path.join(home, "opencode.json");
     const enable = (extra) => enableOpencodeFireworks({
@@ -449,15 +450,16 @@ describe("opencode skips overrides for models OpenCode already lists", () => {
     try {
       await enable({ modelId: "glm-latest" });
       let config = JSON.parse(await readFile(configPath, "utf8"));
-      assert.equal(config.model, "fireworks-ai/glm-latest");
-      assert.ok(config.provider["fireworks-ai"].models["glm-latest"]);
+      assert.equal(config.model, "nexus-fireworks/glm-latest");
+      assert.ok(config.provider["nexus-fireworks"].models["glm-latest"]);
 
       setModelsDevFireworksRegistry([GLM_LATEST]);
       const result = await enable({});
       config = JSON.parse(await readFile(configPath, "utf8"));
-      assert.equal(config.model, `fireworks-ai/${GLM_LATEST}`);
-      assert.deepEqual(Object.keys(config.provider["fireworks-ai"].models).sort(), ["kimi-latest"]);
+      assert.equal(config.model, `nexus-fireworks/${GLM_LATEST}`);
+      assert.deepEqual(Object.keys(config.provider["nexus-fireworks"].models).sort(), [GLM_LATEST, "kimi-latest"]);
       assert.equal(result.modelsAdded.includes("glm-latest"), false);
+      assert.ok(result.modelsAdded.includes(GLM_LATEST));
     } finally {
       clearModelsDevFireworksRegistry();
       await rm(home, { recursive: true, force: true });

@@ -140,6 +140,17 @@ describe("parseCli", () => {
     assert.equal(parsed.route.verb, "on");
   });
 
+  it("aliases grok (Grok Build, Cursor's new name) to the cursor harness", () => {
+    for (const argv of [["grok", "off"], ["grok"]]) {
+      const parsed = parseCli(argv);
+      assert.equal(parsed.kind, "harness");
+      assert.equal(parsed.route.harnessId, "cursor");
+      assert.equal(parsed.route.verb, argv[1] ?? "on");
+    }
+    assert.equal(parseCli(["grok", "help"]).helpTopic, "grok");
+    assert.throws(() => parseCli(["grk", "on"]), /Did you mean: grok\?/);
+  });
+
   it("passes the typed chatgpt help topic through for display", () => {
     const parsed = parseCli(["help", "chatgpt"]);
     assert.equal(parsed.kind, "global");

@@ -122,8 +122,8 @@ describe("fresh on --model seeds the full catalog in every harness", () => {
     });
     assert.equal(result.code, 0, result.stderr);
     const config = JSON.parse(await readFile(opencodeConfigPath(home), "utf8"));
-    assert.equal(config.model, "fireworks-ai/alpha-latest");
-    const ids = Object.keys(config.provider["fireworks-ai"].models);
+    assert.equal(config.model, "nexus-fireworks/alpha-latest");
+    const ids = Object.keys(config.provider["nexus-fireworks"].models);
     assert.ok(ids.includes("alpha-latest"), `got ${ids.join(",")}`);
     assert.ok(ids.includes("beta-latest"), `got ${ids.join(",")}`);
   });

@@ -11,22 +11,23 @@
  * this folder, so the copy is inert there.
  */
 
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { installOwnedDir, isNexusOwnedDir, removeOwnedDir } from "../../harness/owned-asset-dir.mjs";
+import { canInstallOwnedDir, installOwnedDir, isNexusOwnedDir, readSmallRegularFile, removeOwnedDir } from "../../harness/owned-asset-dir.mjs";
 import { CONFIG_HINT_FILE } from "./nexus-plugin/ultrafast.mjs";
 
 export const OPENCODE_PLUGIN_DIRNAME = "fireworks-nexus";
 const PLUGIN_ASSET_DIR = fileURLToPath(new URL("./nexus-plugin/", import.meta.url));
 const MOD_HOOKS_DIR = fileURLToPath(new URL("../../../mods/ultrafast-fireworks/hooks/", import.meta.url));
 /**
- * What the folder holds: tui.tsx imports the other three. The entry point
+ * What the folder holds. The entry point
  * goes last, so an install that stops partway never leaves a new tui.tsx
  * beside modules it didn't install.
  */
 export const PLUGIN_FILES = [
+  "attribution.mjs",
   "ultrafast.mjs",
   [path.join(MOD_HOOKS_DIR, "frames.mjs"), "frames.mjs"],
   [path.join(MOD_HOOKS_DIR, "rewards.mjs"), "rewards.mjs"],
@@ -56,39 +57,6 @@ export async function installOpencodePlugin(configPath) {
 function isNexusPluginDir(dir) {
   const entry = readSmallRegularFile(path.join(dir, "tui.tsx"));
   return Boolean(entry?.toString("utf8").includes('id: "fireworks.nexus"'));
-}
-
-/** Larger than any plugin file Nexus ships. */
-const MAX_ASSET_BYTES = 256 * 1024;
-
-/**
- * `file`'s bytes when it is a regular file of at most MAX_ASSET_BYTES, else
- * null. Opened once, non-blocking and without following a symlink, and
- * checked on that handle, so a FIFO, device, link or huge file in the
- * folder (which other tools can write) can't hang or flood `on`, `off` or
- * an upgrade.
- * @param {string} file
- * @returns {Buffer | null}
- */
-function readSmallRegularFile(file) {
-  let fd = -1;
-  try {
-    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size > MAX_ASSET_BYTES) return null;
-    const buffer = Buffer.alloc(MAX_ASSET_BYTES + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const read = readSync(fd, buffer, length, buffer.length - length, length);
-      if (read === 0) break;
-      length += read;
-    }
-    return length > MAX_ASSET_BYTES ? null : buffer.subarray(0, length);
-  } catch {
-    return null;
-  } finally {
-    if (fd >= 0) closeSync(fd);
-  }
 }
 
 /**
@@ -128,7 +96,8 @@ function sameRegularFile(installed, shipped) {
 export function isOpencodePluginStale(configPath) {
   const dir = opencodePluginDir(configPath);
   try {
-    if (!existsSync(dir) || !isNexusOwnedDir(dir, isNexusPluginDir)) return false;
+    // A folder an install would refuse (a symlink) isn't stale: refreshing it would only fail.
+    if (!existsSync(dir) || !canInstallOwnedDir(dir, isNexusPluginDir) || !isNexusOwnedDir(dir, isNexusPluginDir)) return false;
     return PLUGIN_FILES.some((file) => {
       const [source, name] = Array.isArray(file) ? file : [file, file];
       return !sameRegularFile(path.join(dir, name), path.resolve(PLUGIN_ASSET_DIR, source));

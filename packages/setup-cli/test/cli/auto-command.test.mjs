@@ -271,14 +271,14 @@ describe("x-nexus-providers on harness on", () => {
       });
       let config = JSON.parse(await readFile(configPath, "utf8"));
       assert.equal(
-        config.provider["fireworks-ai"].options.headers[NEXUS_PROVIDERS_HEADER],
+        config.provider["nexus-fireworks"].options.headers[NEXUS_PROVIDERS_HEADER],
         "fireworks",
       );
 
       await enableOpencodeFireworks({ ...base, byokHeaders: {} });
       config = JSON.parse(await readFile(configPath, "utf8"));
       assert.equal(
-        config.provider["fireworks-ai"].options.headers?.[NEXUS_PROVIDERS_HEADER],
+        config.provider["nexus-fireworks"].options.headers?.[NEXUS_PROVIDERS_HEADER],
         undefined,
       );
     });

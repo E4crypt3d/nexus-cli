@@ -18,14 +18,6 @@ export function blank() {
 }
 
 /**
- * @param {string} title
- */
-export function section(title) {
-  blank();
-  writeLine(process.stdout, stdoutTheme.heading(title));
-}
-
-/**
  * @param {string} message
  */
 export function info(message) {

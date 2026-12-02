@@ -8,7 +8,8 @@ import {
 import { HARNESS } from "../harness/id.mjs";
 import { getHarness } from "../harness/registry.mjs";
 import { userSettingsPath } from "../harnesses/claude/core.mjs";
-import { OPENCODE_FIREWORKS_PROVIDER_ID, opencodeConfigPath } from "../harnesses/opencode/core.mjs";
+import { opencodeConfigPath } from "../harnesses/opencode/core.mjs";
+import { FIREWORKS_PROVIDER_ID, LEGACY_FIREWORKS_PROVIDER_IDS } from "../harnesses/opencode/nexus-plugin/ultrafast.mjs";
 import { isVscodeRunning } from "../harnesses/vscode/core.mjs";
 import { readJsonIfExists } from "../io/json.mjs";
 import { runHarnessCommand } from "../cli/commands/harness.mjs";
@@ -71,7 +72,8 @@ async function opencodeOnLegacyRouter(home) {
   const config = await readJsonIfExists(opencodeConfigPath(home, "")).catch(() => ({}));
   return typeof config.model === "string"
     && config.model.startsWith("anthropic/")
-    && !config.provider?.[OPENCODE_FIREWORKS_PROVIDER_ID];
+    && !config.provider?.[FIREWORKS_PROVIDER_ID]
+    && !LEGACY_FIREWORKS_PROVIDER_IDS.some((id) => config.provider?.[id]);
 }
 
 /**

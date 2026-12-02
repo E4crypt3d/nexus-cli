@@ -41,6 +41,23 @@ describe("compact harness command output", () => {
     assert.doesNotMatch(output, /Also in your model list/);
   });
 
+  it("strips control characters from model ids it prints", () => {
+    const lines = [];
+    const original = console.log;
+    console.log = (line = "") => lines.push(String(line));
+    try {
+      printModelsAdded(["example\n\u001b[32m✓ forged line", "glm-latest"]);
+    } finally {
+      console.log = original;
+    }
+    // Styling may wrap the line in SGR codes (FORCE_COLOR); the model ids
+    // themselves must carry no control characters.
+    assert.equal(lines.length, 1);
+    const plain = lines[0].replace(/\u001b\[[0-9;]*m/g, "");
+    assert.doesNotMatch(plain, /[\u0000-\u001f\u007f-\u009f]/);
+    assert.match(plain, /glm-latest/);
+  });
+
   it("prints the two FireRouter model-list cases", () => {
     const lines = [];
     const original = console.log;

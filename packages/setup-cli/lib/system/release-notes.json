@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "0.12.4",
+      "highlights": [
+        "The Grok Build app, Cursor's new name: connect it with `nexus cursor` or `nexus grok`. On macOS, Nexus asks you to quit Grok Build before changing its settings, as it does for Cursor.",
+        "Pi: the footer shows which model Nexus Auto picked. Restart Pi after updating."
+      ],
+      "improvements": [
+        "OpenCode: Nexus uses its own `nexus-fireworks` provider, so a Fireworks login you saved in OpenCode can't replace your Nexus key. Restart OpenCode. If OpenCode still uses the old provider or is missing models, re-run `nexus opencode on` (with `--config-path` for a config elsewhere).",
+        "Pricing: usage covers Kimi K3.1 Pro and its Ultra-fast router, and published serverless models you run directly that aren't in the coding model list. Past sessions can still show the last known rate for models that leave serverless."
+      ]
+    },
+    {
       "version": "0.12.3",
       "highlights": [
         "Code cleanup and small reliability fixes. The Claude Code status line's background price refresh always uses `api.fireworks.ai`, so a project's Claude Code settings can't send your Fireworks key to another server."
